@@ -17,9 +17,9 @@ namespace Fop.Imaging;
 
 /// <summary>
 /// Reads the resolution an image file declares in its own headers, without decoding any pixels:
-/// the JFIF density or EXIF <c>XResolution</c>/<c>YResolution</c> of a JPEG, the <c>pHYs</c> chunk of
-/// a PNG, and the pixels-per-metre fields of a BMP. SkiaSharp, which decodes the pixels, does not
-/// expose any of these.
+/// the JFIF density or EXIF <c>XResolution</c>/<c>YResolution</c> of a JPEG, the same tags in a TIFF's
+/// first image, the <c>pHYs</c> chunk of a PNG, and the pixels-per-metre fields of a BMP. SkiaSharp,
+/// which decodes the pixels, does not expose any of these.
 /// <para>
 /// Every value is returned in dots per inch. A file that declares no resolution, or only an aspect
 /// ratio, yields 0 for both axes, which callers read as "unknown".
@@ -41,6 +41,11 @@ internal static class ImageResolution
         if (data.Length >= 8 && data[..8].SequenceEqual(PngSignature))
         {
             return ReadPng(data);
+        }
+
+        if (TiffImage.IsTiff(data))
+        {
+            return ReadTiffIfd(data);
         }
 
         if (data.Length >= 46 && data[0] == (byte)'B' && data[1] == (byte)'M')
@@ -93,7 +98,7 @@ internal static class ImageResolution
 
             if (marker == 0xE1 && exif == (0, 0) && payload.Length > 6 && payload[..6].SequenceEqual("Exif\0\0"u8))
             {
-                exif = ReadExif(payload[6..]);
+                exif = ReadTiffIfd(payload[6..]);
             }
 
             i += length;
@@ -110,8 +115,9 @@ internal static class ImageResolution
         _ => (0, 0),
     };
 
-    // A TIFF header followed by IFD0; only XResolution (282), YResolution (283) and ResolutionUnit (296).
-    private static (double, double) ReadExif(ReadOnlySpan<byte> tiff)
+    // A TIFF header followed by IFD0 - a TIFF file, or the payload of a JPEG's EXIF segment. Only
+    // XResolution (282), YResolution (283) and ResolutionUnit (296), whose default is inches in both.
+    private static (double, double) ReadTiffIfd(ReadOnlySpan<byte> tiff)
     {
         if (tiff.Length < 8)
         {

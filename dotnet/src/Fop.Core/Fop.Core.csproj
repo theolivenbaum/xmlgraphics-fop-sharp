@@ -16,7 +16,12 @@
     only the Windows and macOS ones; the NoDependencies build needs no fontconfig, and nothing here
     draws text with Skia.
   -->
+  <!--
+    TIFF, which SkiaSharp does not decode, is read with LibTiff.Net (managed, BSD-style licence):
+    CCITT Group 4 line art is passed through to PDF as CCITTFaxDecode, everything else decoded.
+  -->
   <ItemGroup>
+    <PackageReference Include="BitMiracle.LibTiff.NET" Version="2.4.660" />
     <PackageReference Include="SkiaSharp" Version="4.157.0" />
     <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="4.157.0" />
   </ItemGroup>

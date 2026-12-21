@@ -23,8 +23,8 @@ namespace Fop.Imaging;
 /// In the original FOP the image pipeline is built on Apache XML Graphics Commons and Java AWT
 /// (<c>java.awt.image</c>). This port reads the pixel size with
 /// <see href="https://github.com/mono/SkiaSharp">SkiaSharp</see>'s <see cref="SKCodec"/>, which parses
-/// the header without decoding pixels, and the resolution with <see cref="ImageResolution"/>, since
-/// SkiaSharp does not expose it.
+/// the header without decoding pixels (LibTiff for TIFF, which SkiaSharp does not read), and the
+/// resolution with <see cref="ImageResolution"/>, since SkiaSharp does not expose it.
 /// </para>
 /// </summary>
 /// <param name="Width">Width in pixels.</param>
@@ -97,14 +97,32 @@ public readonly record struct ImageDimensions(
 
     private static ImageDimensions? TryIdentify(byte[] data)
     {
-        using SKData skData = SKData.CreateCopy(data);
-        using SKCodec? codec = SKCodec.Create(skData);
-        if (codec is null)
+        (int Width, int Height)? size = TiffImage.IsTiff(data) ? IdentifyTiff(data) : IdentifyWithSkia(data);
+        if (size is not { } pixels)
         {
             return null;
         }
 
         (double horizontal, double vertical) = ImageResolution.Read(data);
-        return new ImageDimensions(codec.Info.Width, codec.Info.Height, horizontal, vertical);
+        return new ImageDimensions(pixels.Width, pixels.Height, horizontal, vertical);
+    }
+
+    private static (int Width, int Height)? IdentifyWithSkia(byte[] data)
+    {
+        using SKData skData = SKData.CreateCopy(data);
+        using SKCodec? codec = SKCodec.Create(skData);
+        return codec is null ? null : (codec.Info.Width, codec.Info.Height);
+    }
+
+    private static (int Width, int Height)? IdentifyTiff(byte[] data)
+    {
+        try
+        {
+            return TiffImage.Identify(data);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 }
