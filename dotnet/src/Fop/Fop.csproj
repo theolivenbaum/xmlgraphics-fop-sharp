@@ -64,9 +64,10 @@
       package (the PrivateAssets="all" project references above would otherwise
       suppress them). Keep the versions in sync with the component projects:
         PdfSharp                       -> Fop.Render.Pdf
-        SkiaSharp (+ Linux natives)    -> Fop.Core
+        SkiaSharp (+ Linux natives), BitMiracle.LibTiff.NET -> Fop.Core
     -->
     <PackageReference Include="PdfSharp" Version="7.0.0-preview-1" />
+    <PackageReference Include="BitMiracle.LibTiff.NET" Version="2.4.660" />
     <PackageReference Include="SkiaSharp" Version="4.157.0" />
     <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="4.157.0" />
   </ItemGroup>

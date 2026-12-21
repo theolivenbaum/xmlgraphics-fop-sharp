@@ -25,19 +25,37 @@ public enum ImageEncoding
 
     /// <summary>Interleaved 8-bit RGB samples (embed as raw, e.g. <c>FlateDecode</c>-compressed).</summary>
     Rgb,
+
+    /// <summary>
+    /// Grey samples of <see cref="EmbeddableImage.BitsPerComponent"/> bits (1 or 8), rows padded to a whole
+    /// byte, 0 = black as in PDF's <c>DeviceGray</c>.
+    /// </summary>
+    Gray,
+
+    /// <summary>
+    /// A CCITT fax-encoded stream (embed directly as <c>CCITTFaxDecode</c> with
+    /// <see cref="EmbeddableImage.Ccitt"/>), 1 bit per pixel.
+    /// </summary>
+    Ccitt,
 }
+
+/// <summary>The <c>CCITTFaxDecode</c> parameters of an <see cref="ImageEncoding.Ccitt"/> image.</summary>
+/// <param name="K">The coding scheme: negative for Group 4, 0 for Group 3 1-D, positive for Group 3 2-D.</param>
+/// <param name="BlackIs1">Whether a decoded 1 bit is black (PDF's <c>BlackIs1</c>).</param>
+public sealed record CcittParameters(int K, bool BlackIs1);
 
 /// <summary>
 /// A raster image prepared for embedding in a page-description format. JPEG sources are kept verbatim
-/// (so they can be embedded losslessly as <c>DCTDecode</c>); every other format is decoded to 8-bit
-/// RGB samples, with an optional 8-bit grayscale <see cref="Alpha"/> channel (a soft mask) when the
+/// (so they can be embedded losslessly as <c>DCTDecode</c>), as are single-strip CCITT Group 4 TIFFs
+/// (<c>CCITTFaxDecode</c>); every other format is decoded to 8-bit RGB or grey samples (1-bit for
+/// bilevel TIFFs), with an optional 8-bit grayscale <see cref="Alpha"/> channel (a soft mask) when the
 /// source has transparency.
 /// </summary>
 /// <param name="Width">Width in pixels.</param>
 /// <param name="Height">Height in pixels.</param>
 /// <param name="Encoding">How <see cref="Data"/> is encoded.</param>
-/// <param name="Data">The JPEG stream, or interleaved RGB samples (row-major, 3 bytes/pixel).</param>
-/// <param name="Components">Colour components in a JPEG (1=gray, 3=RGB, 4=CMYK); 3 for decoded RGB.</param>
+/// <param name="Data">The JPEG or CCITT stream, or the samples (row-major) of an RGB or grey image.</param>
+/// <param name="Components">Colour components (1=gray, 3=RGB, 4=CMYK in a JPEG); 3 for decoded RGB.</param>
 /// <param name="Alpha">An 8-bit grayscale alpha plane (1 byte/pixel), or <c>null</c> when fully opaque.</param>
 public sealed record EmbeddableImage(
     int Width,
@@ -45,34 +63,64 @@ public sealed record EmbeddableImage(
     ImageEncoding Encoding,
     byte[] Data,
     int Components,
-    byte[]? Alpha);
+    byte[]? Alpha)
+{
+    /// <summary>Bits per sample: 8, or 1 for a bilevel <see cref="ImageEncoding.Gray"/> or a CCITT image.</summary>
+    public int BitsPerComponent { get; init; } = 8;
+
+    /// <summary>The CCITT decoding parameters of an <see cref="ImageEncoding.Ccitt"/> image, otherwise <c>null</c>.</summary>
+    public CcittParameters? Ccitt { get; init; }
+}
 
 /// <summary>
 /// Loads a raster image into an <see cref="EmbeddableImage"/> for a renderer to embed. JPEG inputs are
-/// passed through unchanged; all other formats are decoded with
+/// passed through unchanged; TIFF is read by <see cref="TiffImage"/>; all other formats are decoded with
 /// <see href="https://github.com/mono/SkiaSharp">SkiaSharp</see> to RGB (+ alpha).
 /// </summary>
 public static class RasterImage
 {
-    /// <summary>Loads from a file path or raw bytes (exactly one non-null), or <c>null</c> on failure.</summary>
+    /// <summary>
+    /// Loads from a file path or raw bytes (exactly one non-null) for embedding in PDF, or <c>null</c> when
+    /// the image cannot be read. JPEG and CCITT Group 4 data are kept as they are.
+    /// </summary>
     public static EmbeddableImage? Load(string? path, byte[]? bytes)
+    {
+        byte[]? data = Read(path, bytes);
+        if (data is null)
+        {
+            return null;
+        }
+
+        if (IsJpeg(data) && TryReadJpegInfo(data, out int jw, out int jh, out int comps))
+        {
+            return new EmbeddableImage(jw, jh, ImageEncoding.Jpeg, data, comps, Alpha: null);
+        }
+
+        return BestEffort(data, allowPassthrough: true);
+    }
+
+    /// <summary>
+    /// Decodes an image to samples (<see cref="ImageEncoding.Rgb"/> or <see cref="ImageEncoding.Gray"/>),
+    /// whatever its format, or <c>null</c> when it cannot be read. For a consumer that cannot take JPEG or
+    /// CCITT data as it is.
+    /// </summary>
+    public static EmbeddableImage? Decode(string? path, byte[]? bytes)
+    {
+        byte[]? data = Read(path, bytes);
+        if (data is null)
+        {
+            return null;
+        }
+
+        return BestEffort(data, allowPassthrough: false);
+    }
+
+    // A decoder that throws on a malformed file makes the image unreadable, not the document.
+    private static EmbeddableImage? BestEffort(byte[] data, bool allowPassthrough)
     {
         try
         {
-            byte[]? data = bytes is { Length: > 0 }
-                ? bytes
-                : !string.IsNullOrEmpty(path) && File.Exists(path) ? File.ReadAllBytes(path) : null;
-            if (data is null)
-            {
-                return null;
-            }
-
-            if (IsJpeg(data) && TryReadJpegInfo(data, out int jw, out int jh, out int comps))
-            {
-                return new EmbeddableImage(jw, jh, ImageEncoding.Jpeg, data, comps, Alpha: null);
-            }
-
-            return DecodeRgb(data);
+            return TiffImage.IsTiff(data) ? TiffImage.Load(data, allowPassthrough) : DecodeWithSkia(data);
         }
         catch (Exception)
         {
@@ -80,7 +128,25 @@ public static class RasterImage
         }
     }
 
-    private static EmbeddableImage? DecodeRgb(byte[] data)
+    /// <summary>The bytes, or the file's content; <c>null</c> when neither is there or the file cannot be read.</summary>
+    internal static byte[]? Read(string? path, byte[]? bytes)
+    {
+        if (bytes is { Length: > 0 })
+        {
+            return bytes;
+        }
+
+        try
+        {
+            return !string.IsNullOrEmpty(path) && File.Exists(path) ? File.ReadAllBytes(path) : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private static EmbeddableImage? DecodeWithSkia(byte[] data)
     {
         using SKData skData = SKData.CreateCopy(data);
         using SKCodec? codec = SKCodec.Create(skData);

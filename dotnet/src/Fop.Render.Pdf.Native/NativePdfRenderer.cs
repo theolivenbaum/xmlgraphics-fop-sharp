@@ -494,7 +494,7 @@ public sealed class NativePdfRenderer
     private static int CreateImageObject(PdfFile doc, EmbeddableImage image, IObjectEncryptor enc)
     {
         string common = $"/Type /XObject /Subtype /Image /Width {image.Width} /Height {image.Height} " +
-                        "/BitsPerComponent 8";
+                        $"/BitsPerComponent {image.BitsPerComponent}";
 
         if (image.Encoding == ImageEncoding.Jpeg)
         {
@@ -510,7 +510,17 @@ public sealed class NativePdfRenderer
             return jpeg;
         }
 
-        // Decoded RGB, optionally with an 8-bit grayscale soft mask for alpha.
+        if (image.Encoding == ImageEncoding.Ccitt && image.Ccitt is { } ccitt)
+        {
+            string parms = FormattableString.Invariant(
+                $"/DecodeParms << /K {ccitt.K} /Columns {image.Width} /Rows {image.Height}{(ccitt.BlackIs1 ? " /BlackIs1 true" : string.Empty)} >>");
+            int fax = doc.Reserve();
+            doc.Write(fax, PdfFile.StreamObject($"{common} /ColorSpace /DeviceGray /Filter /CCITTFaxDecode {parms}",
+                enc.EncryptStream(fax, image.Data)));
+            return fax;
+        }
+
+        // Decoded RGB or grey samples, optionally with an 8-bit grayscale soft mask for alpha.
         string smaskEntry = string.Empty;
         if (image.Alpha is { } alpha)
         {
@@ -522,9 +532,10 @@ public sealed class NativePdfRenderer
             smaskEntry = $" /SMask {smask} 0 R";
         }
 
+        string samples = image.Encoding == ImageEncoding.Gray ? "/DeviceGray" : "/DeviceRGB";
         int obj = doc.Reserve();
         doc.Write(obj, PdfFile.StreamObject(
-            $"{common} /ColorSpace /DeviceRGB /Filter /FlateDecode{smaskEntry}",
+            $"{common} /ColorSpace {samples} /Filter /FlateDecode{smaskEntry}",
             enc.EncryptStream(obj, Deflate(image.Data))));
         return obj;
     }

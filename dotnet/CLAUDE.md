@@ -99,7 +99,7 @@ that stack with modern, cross-platform, managed libraries:
 
 | Java / Apache dependency                     | .NET replacement                                  |
 |----------------------------------------------|---------------------------------------------------|
-| `java.awt.image`, `javax.imageio`            | **SkiaSharp** (`SKCodec` decode/identify); resolution read from the file headers (`Fop.Imaging.ImageResolution`) |
+| `java.awt.image`, `javax.imageio`            | **SkiaSharp** (`SKCodec` decode/identify) and **LibTiff.Net** for TIFF (`Fop.Imaging.TiffImage`); resolution read from the file headers (`Fop.Imaging.ImageResolution`) |
 | `java.awt.geom`, 2D drawing                  | **SkiaSharp** (when a raster renderer is ported)  |
 | `java.awt.Font`, font metrics/TrueType/OpenType | PdfSharp today; **SkiaSharp** + **HarfBuzzSharp** if a port needs shaping or metrics beyond it |
 | PDF output writer (`org.apache.fop.render.pdf`) | **PdfSharp** (in `Fop.Render.Pdf`; layout/metrics via its `XGraphics`) |

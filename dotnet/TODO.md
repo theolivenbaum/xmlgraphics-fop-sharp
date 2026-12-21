@@ -195,7 +195,7 @@ Independent back-ends; port in priority order. Each can be its own project (`Fop
       images model) rather than the positioned area tree. Wired into the CLI via the output extension
       or the `-txt`/`-md`/`-html` flags.
 - [ ] PostScript, AFP, PCL, RTF, intermediate XML — subsequent.
-- [ ] Image loading pipeline (`Fop.Imaging`) — built on SkiaSharp; `ImageDimensions` started. TIFF is not decoded (SkiaSharp has no TIFF codec).
+- [ ] Image loading pipeline (`Fop.Imaging`) — built on SkiaSharp, TIFF on LibTiff.Net (single-strip CCITT G4 passed through as `CCITTFaxDecode`); `ImageDimensions` started. The PdfSharp renderer draws what PdfSharp cannot read through a lossless PNG (`PngTranscoder`).
 - [x] **SVG** (`fo:instream-foreign-object`) — `Fop.Svg` parses a static SVG subset (basic shapes,
       `path` with arc→Bezier, `g`/`transform`, presentation attrs + `style`, simple `text`) into
       renderer-neutral vector primitives; `Fop.Layout` scales them onto the object's content box as
