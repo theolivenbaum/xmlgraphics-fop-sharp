@@ -4,9 +4,8 @@ A modern, cross-platform **C# port of [Apache FOP](https://xmlgraphics.apache.or
 (Formatting Objects Processor): read an [XSL-FO](https://www.w3.org/TR/xsl/) document and
 render it to **PDF**, **plain text**, **Markdown** or **HTML**. It targets **.NET 10**, runs
 anywhere .NET runs (Windows, Linux, macOS), and replaces FOP's Java AWT/Java2D/Batik stack
-with managed libraries ([PdfSharp](https://www.nuget.org/packages/PdfSharp),
-[SixLabors.ImageSharp](https://www.nuget.org/packages/SixLabors.ImageSharp),
-[SixLabors.Fonts](https://www.nuget.org/packages/SixLabors.Fonts)).
+with .NET libraries ([PdfSharp](https://www.nuget.org/packages/PdfSharp) and
+[SkiaSharp](https://www.nuget.org/packages/SkiaSharp)).
 
 > This is the C# port. The original Java sources live alongside it in this repository
 > (`fop-core/`, `fop-util/`, `fop/`, …) and remain the source of truth for the port; see the
@@ -41,14 +40,14 @@ port (you only ever reference `FOP.Sharp`). The bundled assemblies are:
 | `Fop.Pdf` | Low-level PDF object model |
 | `Fop.Svg` | Static-SVG parser → renderer-neutral vector primitives |
 | `Fop.Fo` | XSL-FO object model (typed FO tree with resolved properties) |
-| `Fop.Core` | Engine core and the ImageSharp-backed image pipeline |
+| `Fop.Core` | Engine core and the SkiaSharp-backed image pipeline |
 | `Fop.Layout` | Lays the FO tree out into a positioned area tree |
 | `Fop.Render.Pdf.Native` | Native, PdfSharp-free PDF renderer (text/image/font embedding, encryption) |
 | `Fop.Render.Pdf` | PdfSharp-based PDF renderer and the high-level `FopProcessor` facade |
 | `Fop.Render.Text` | Plain-text / Markdown / HTML back-ends |
 
-Its third-party NuGet dependencies (`PdfSharp`, `SixLabors.ImageSharp`, `SixLabors.Fonts`,
-`SixLabors.ImageSharp.Drawing`) are declared on the package and restored automatically.
+Its third-party NuGet dependencies (`PdfSharp`, `SkiaSharp` and
+`SkiaSharp.NativeAssets.Linux.NoDependencies`) are declared on the package and restored automatically.
 
 ## Installation
 

@@ -13,8 +13,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
+using SkiaSharp;
 
 namespace Fop.Imaging;
 
@@ -51,7 +50,7 @@ public sealed record EmbeddableImage(
 /// <summary>
 /// Loads a raster image into an <see cref="EmbeddableImage"/> for a renderer to embed. JPEG inputs are
 /// passed through unchanged; all other formats are decoded with
-/// <see href="https://github.com/SixLabors/ImageSharp">SixLabors.ImageSharp</see> to RGB (+ alpha).
+/// <see href="https://github.com/mono/SkiaSharp">SkiaSharp</see> to RGB (+ alpha).
 /// </summary>
 public static class RasterImage
 {
@@ -81,43 +80,40 @@ public static class RasterImage
         }
     }
 
-    private static EmbeddableImage DecodeRgb(byte[] data)
+    private static EmbeddableImage? DecodeRgb(byte[] data)
     {
-        using Image<Rgba32> image = Image.Load<Rgba32>(data);
-        int w = image.Width;
-        int h = image.Height;
-        var rgb = new byte[w * h * 3];
-        byte[]? alpha = null;
-        bool hasAlpha = false;
-
-        int rgbIndex = 0;
-        var alphaBuffer = new byte[w * h];
-        int alphaIndex = 0;
-        image.ProcessPixelRows(accessor =>
+        using SKData skData = SKData.CreateCopy(data);
+        using SKCodec? codec = SKCodec.Create(skData);
+        if (codec is null)
         {
-            for (int y = 0; y < accessor.Height; y++)
-            {
-                Span<Rgba32> row = accessor.GetRowSpan(y);
-                foreach (Rgba32 px in row)
-                {
-                    rgb[rgbIndex++] = px.R;
-                    rgb[rgbIndex++] = px.G;
-                    rgb[rgbIndex++] = px.B;
-                    alphaBuffer[alphaIndex++] = px.A;
-                    if (px.A != 255)
-                    {
-                        hasAlpha = true;
-                    }
-                }
-            }
-        });
-
-        if (hasAlpha)
-        {
-            alpha = alphaBuffer;
+            return null;
         }
 
-        return new EmbeddableImage(w, h, ImageEncoding.Rgb, rgb, Components: 3, alpha);
+        int w = codec.Info.Width;
+        int h = codec.Info.Height;
+
+        // Unpremultiplied, so the colour samples are the same whatever the alpha (a PDF soft mask is
+        // applied to unpremultiplied colour).
+        var info = new SKImageInfo(w, h, SKColorType.Rgba8888, SKAlphaType.Unpremul);
+        SKCodecResult result = codec.GetPixels(info, out byte[] rgba);
+        if (result is not (SKCodecResult.Success or SKCodecResult.IncompleteInput))
+        {
+            return null;
+        }
+
+        var rgb = new byte[w * h * 3];
+        var alpha = new byte[w * h];
+        bool hasAlpha = false;
+        for (int p = 0, src = 0; p < alpha.Length; p++, src += 4)
+        {
+            rgb[(p * 3) + 0] = rgba[src + 0];
+            rgb[(p * 3) + 1] = rgba[src + 1];
+            rgb[(p * 3) + 2] = rgba[src + 2];
+            alpha[p] = rgba[src + 3];
+            hasAlpha |= rgba[src + 3] != 255;
+        }
+
+        return new EmbeddableImage(w, h, ImageEncoding.Rgb, rgb, Components: 3, hasAlpha ? alpha : null);
     }
 
     private static bool IsJpeg(byte[] data) => data.Length >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF;

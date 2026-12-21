@@ -15,7 +15,7 @@
       * The IncludeReferencedAssembliesInPackage target below collects every
         transitively-referenced project assembly (and its XML docs) and adds
         them to lib/<tfm> in the package.
-      * The third-party libraries the components rely on (PdfSharp, SixLabors)
+      * The third-party libraries the components rely on (PdfSharp, SkiaSharp)
         are declared here as normal PackageReferences so they flow through as
         real NuGet dependencies of the Fop package.
   -->
@@ -64,12 +64,11 @@
       package (the PrivateAssets="all" project references above would otherwise
       suppress them). Keep the versions in sync with the component projects:
         PdfSharp                       -> Fop.Render.Pdf
-        SixLabors.ImageSharp / Fonts   -> Fop.Core
+        SkiaSharp (+ Linux natives)    -> Fop.Core
     -->
     <PackageReference Include="PdfSharp" Version="7.0.0-preview-1" />
-    <PackageReference Include="SixLabors.ImageSharp" Version="3.1.11" />
-    <PackageReference Include="SixLabors.Fonts" Version="2.1.3" />
-    <PackageReference Include="SixLabors.ImageSharp.Drawing" Version="2.1.7" />
+    <PackageReference Include="SkiaSharp" Version="4.157.0" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="4.157.0" />
   </ItemGroup>
 
   <!--

@@ -13,7 +13,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-using SixLabors.ImageSharp;
+using SkiaSharp;
 
 namespace Fop.Imaging;
 
@@ -21,9 +21,10 @@ namespace Fop.Imaging;
 /// Lightweight description of a raster image: pixel dimensions and resolution.
 /// <para>
 /// In the original FOP the image pipeline is built on Apache XML Graphics Commons and Java AWT
-/// (<c>java.awt.image</c>). This port replaces that stack with
-/// <see href="https://github.com/SixLabors/ImageSharp">SixLabors.ImageSharp</see>; this type is
-/// the first, self-contained step of that migration.
+/// (<c>java.awt.image</c>). This port reads the pixel size with
+/// <see href="https://github.com/mono/SkiaSharp">SkiaSharp</see>'s <see cref="SKCodec"/>, which parses
+/// the header without decoding pixels, and the resolution with <see cref="ImageResolution"/>, since
+/// SkiaSharp does not expose it.
 /// </para>
 /// </summary>
 /// <param name="Width">Width in pixels.</param>
@@ -42,8 +43,9 @@ public readonly record struct ImageDimensions(
     public static async Task<ImageDimensions> ReadAsync(Stream stream, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(stream);
-        ImageInfo info = await Image.IdentifyAsync(stream, cancellationToken).ConfigureAwait(false);
-        return FromImageInfo(info);
+        using var buffer = new MemoryStream();
+        await stream.CopyToAsync(buffer, cancellationToken).ConfigureAwait(false);
+        return Identify(buffer.ToArray());
     }
 
     /// <summary>
@@ -52,8 +54,8 @@ public readonly record struct ImageDimensions(
     public static async Task<ImageDimensions> ReadAsync(string path, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
-        ImageInfo info = await Image.IdentifyAsync(path, cancellationToken).ConfigureAwait(false);
-        return FromImageInfo(info);
+        byte[] data = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
+        return Identify(data);
     }
 
     /// <summary>
@@ -63,24 +65,19 @@ public readonly record struct ImageDimensions(
     /// </summary>
     public static ImageDimensions? TryRead(string? path, byte[]? bytes)
     {
+        byte[]? data;
         try
         {
-            if (bytes is { Length: > 0 })
-            {
-                return FromImageInfo(Image.Identify(bytes));
-            }
-
-            if (!string.IsNullOrEmpty(path) && File.Exists(path))
-            {
-                return FromImageInfo(Image.Identify(path));
-            }
+            data = bytes is { Length: > 0 }
+                ? bytes
+                : !string.IsNullOrEmpty(path) && File.Exists(path) ? File.ReadAllBytes(path) : null;
         }
-        catch (Exception)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            // Best-effort: an unidentifiable image yields null.
+            return null;
         }
 
-        return null;
+        return data is null ? null : TryIdentify(data);
     }
 
     /// <summary>
@@ -94,17 +91,20 @@ public readonly record struct ImageDimensions(
     public double HeightMpt(double defaultDpi = 72.0)
         => Height * 72.0 / (VerticalResolution > 0 ? VerticalResolution : defaultDpi) * 1000.0;
 
-    private static ImageDimensions FromImageInfo(ImageInfo info)
+    /// <summary>Identifies an image, throwing <see cref="InvalidDataException"/> when SkiaSharp has no codec for it.</summary>
+    private static ImageDimensions Identify(byte[] data)
+        => TryIdentify(data) ?? throw new InvalidDataException("The image format is not recognised.");
+
+    private static ImageDimensions? TryIdentify(byte[] data)
     {
-        var meta = info.Metadata;
-        double horizontal = 0;
-        double vertical = 0;
-        if (meta.ResolutionUnits != SixLabors.ImageSharp.Metadata.PixelResolutionUnit.AspectRatio)
+        using SKData skData = SKData.CreateCopy(data);
+        using SKCodec? codec = SKCodec.Create(skData);
+        if (codec is null)
         {
-            horizontal = meta.HorizontalResolution;
-            vertical = meta.VerticalResolution;
+            return null;
         }
 
-        return new ImageDimensions(info.Width, info.Height, horizontal, vertical);
+        (double horizontal, double vertical) = ImageResolution.Read(data);
+        return new ImageDimensions(codec.Info.Width, codec.Info.Height, horizontal, vertical);
     }
 }
