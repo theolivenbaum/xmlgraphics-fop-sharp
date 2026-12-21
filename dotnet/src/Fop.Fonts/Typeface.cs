@@ -34,8 +34,7 @@ namespace Fop.Fonts;
 /// </description></item>
 /// <item><description>
 /// The Java warning text used <c>org.apache.xmlgraphics.fonts.Glyphs.charToGlyphName</c>, which is
-/// not available in this slice (it lives in Apache XML Graphics Commons / would be replaced by
-/// SixLabors.Fonts). The glyph-name part of the message is therefore marked with a TODO.
+/// not available in this slice (it lives in Apache XML Graphics Commons). The glyph-name part of the message is therefore marked with a TODO.
 /// </description></item>
 /// </list>
 /// </para>

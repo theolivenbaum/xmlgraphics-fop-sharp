@@ -20,8 +20,8 @@ namespace Fop.Render.Pdf;
 
 /// <summary>
 /// An <see cref="IImageResolver"/> that reads a raster image's intrinsic size with PdfSharp's
-/// <see cref="XImage"/> -- the same decoder the renderer uses to draw it, so layout and rendering
-/// agree on the source. The intrinsic size is the pixel dimensions converted to points using the
+/// <see cref="XImage"/> (through <see cref="PdfSharpImages"/>) -- the same loader the renderer uses to
+/// draw it, so layout and rendering agree on the source. The intrinsic size is the pixel dimensions converted to points using the
 /// image's resolution (DPI), defaulting to 72 dpi when the image carries no resolution.
 /// </summary>
 public sealed class PdfSharpImageResolver : IImageResolver
@@ -34,7 +34,7 @@ public sealed class PdfSharpImageResolver : IImageResolver
     {
         try
         {
-            XImage? image = Load(path, bytes);
+            XImage? image = PdfSharpImages.Load(path, bytes);
             if (image is null)
             {
                 return null;
@@ -59,20 +59,5 @@ public sealed class PdfSharpImageResolver : IImageResolver
             // Best-effort: an undecodable image falls back to the engine's default placeholder size.
             return null;
         }
-    }
-
-    private static XImage? Load(string? path, byte[]? bytes)
-    {
-        if (bytes is { Length: > 0 })
-        {
-            return XImage.FromStream(new MemoryStream(bytes, writable: false));
-        }
-
-        if (!string.IsNullOrEmpty(path) && File.Exists(path))
-        {
-            return XImage.FromFile(path);
-        }
-
-        return null;
     }
 }

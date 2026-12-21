@@ -484,23 +484,13 @@ public sealed class PdfRenderer
     {
         try
         {
-            if (image.SourceBytes is { Length: > 0 } bytes)
-            {
-                var stream = new MemoryStream(bytes, writable: false);
-                return XImage.FromStream(stream);
-            }
-
-            if (!string.IsNullOrEmpty(image.SourcePath) && File.Exists(image.SourcePath))
-            {
-                return XImage.FromFile(image.SourcePath);
-            }
+            return PdfSharpImages.Load(image.SourcePath, image.SourceBytes);
         }
         catch (Exception)
         {
             // Fall through to the placeholder. Image loading is best-effort.
+            return null;
         }
-
-        return null;
     }
 
     /// <summary>
@@ -570,22 +560,13 @@ public sealed class PdfRenderer
     {
         try
         {
-            if (bytes is { Length: > 0 } b)
-            {
-                return XImage.FromStream(new MemoryStream(b, writable: false));
-            }
-
-            if (!string.IsNullOrEmpty(path) && File.Exists(path))
-            {
-                return XImage.FromFile(path);
-            }
+            return PdfSharpImages.Load(path, bytes);
         }
         catch (Exception)
         {
             // Best-effort: an undecodable background image is silently skipped.
+            return null;
         }
-
-        return null;
     }
 
     /// <summary>

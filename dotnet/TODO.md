@@ -13,7 +13,7 @@ package, as a rough size signal.
 - [x] Analyse the Java codebase (modules, package map, dependency stack, LOC).
 - [x] Create `dotnet/` solution: `global.json` (.NET 10), `Directory.Build.props`, `Fop.slnx`.
 - [x] Establish projects: `Fop.Util`, `Fop.Events`, `Fop.Core`, test projects.
-- [x] Wire modern libraries: SixLabors.ImageSharp / .Drawing / Fonts.
+- [x] Wire modern libraries: SkiaSharp (images; SixLabors.ImageSharp / .Drawing / Fonts were replaced).
 - [x] Author `CLAUDE.md` (conventions + library mapping) and this `TODO.md`.
 
 ## Phase 1 — Utilities & events  `[~]`
@@ -58,7 +58,7 @@ package, as a rough size signal.
       `ISingleByteEncoding`.
 - [ ] `LazyFont`, `CustomFont`/`CustomFontMetricsMapper`, `CIDFont`, `MultiByteFont`, `FontReader`,
       `FontCache`, `FontManager`, `FontDetector` — the loading/instantiation machinery.
-- [ ] TrueType/OpenType/Type1 loading & metrics via **SixLabors.Fonts** (replacing FOP's own parsers
+- [ ] TrueType/OpenType/Type1 loading & metrics via **SkiaSharp** / **HarfBuzzSharp** (replacing FOP's own parsers
       where practical; port the parsers where embedding needs raw tables).
 - [x] Custom-font registration in `Fop.Render.Pdf` (register TTF/OTF by family/style or scan a
       directory with OpenType name-table detection; PdfSharp embeds them; Liberation fallback).
@@ -186,16 +186,16 @@ Independent back-ends; port in priority order. Each can be its own project (`Fop
         rebuilds `glyf`/`loca` keeping glyph ids so subsetting stays valid (a sample drops ~630 KB →
         ~80 KB). Content streams are **FlateDecode-compressed**, and the document can be **encrypted**
         (standard RC4-128 handler with owner/user passwords + permission flags via `PdfEncryptionOptions`).
-        Exposed via `FopProcessor.ConvertNative` and the CLI `-native` flag; PdfSharp's reader (and, for
-        fonts, SixLabors.Fonts, independently) re-open the output. Remaining: AES encryption,
+        Exposed via `FopProcessor.ConvertNative` and the CLI `-native` flag; PdfSharp's reader
+        re-opens the output. Remaining: AES encryption,
         object/xref streams, tagged/accessible PDF.
-- [ ] Bitmap/Java2D → **ImageSharp** raster renderer (`Fop.Render.Bitmap`).
+- [ ] Bitmap/Java2D → **SkiaSharp** raster renderer (`Fop.Render.Bitmap`).
 - [x] **Text-family back-ends** (`Fop.Render.Text`): plain text, Markdown and HTML, rendered from the
       FO tree's logical structure (a shared `DocExtractor` → paragraphs/headings/lists/tables/links/
       images model) rather than the positioned area tree. Wired into the CLI via the output extension
       or the `-txt`/`-md`/`-html` flags.
 - [ ] PostScript, AFP, PCL, RTF, intermediate XML — subsequent.
-- [ ] Image loading pipeline (`Fop.Imaging`) — built on ImageSharp; `ImageDimensions` started.
+- [ ] Image loading pipeline (`Fop.Imaging`) — built on SkiaSharp, TIFF on LibTiff.Net (single-strip CCITT G4 passed through as `CCITTFaxDecode`); `ImageDimensions` started. The PdfSharp renderer draws what PdfSharp cannot read through a lossless PNG (`PngTranscoder`).
 - [x] **SVG** (`fo:instream-foreign-object`) — `Fop.Svg` parses a static SVG subset (basic shapes,
       `path` with arc→Bezier, `g`/`transform`, presentation attrs + `style`, simple `text`) into
       renderer-neutral vector primitives; `Fop.Layout` scales them onto the object's content box as

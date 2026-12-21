@@ -99,9 +99,9 @@ that stack with modern, cross-platform, managed libraries:
 
 | Java / Apache dependency                     | .NET replacement                                  |
 |----------------------------------------------|---------------------------------------------------|
-| `java.awt.image`, `javax.imageio`            | **SixLabors.ImageSharp** (decode/encode/identify) |
-| `java.awt.geom`, 2D drawing                  | **SixLabors.ImageSharp.Drawing**                  |
-| `java.awt.Font`, font metrics/TrueType/OpenType | **SixLabors.Fonts**                            |
+| `java.awt.image`, `javax.imageio`            | **SkiaSharp** (`SKCodec` decode/identify) and **LibTiff.Net** for TIFF (`Fop.Imaging.TiffImage`); resolution read from the file headers (`Fop.Imaging.ImageResolution`) |
+| `java.awt.geom`, 2D drawing                  | **SkiaSharp** (when a raster renderer is ported)  |
+| `java.awt.Font`, font metrics/TrueType/OpenType | PdfSharp today; **SkiaSharp** + **HarfBuzzSharp** if a port needs shaping or metrics beyond it |
 | PDF output writer (`org.apache.fop.render.pdf`) | **PdfSharp** (in `Fop.Render.Pdf`; layout/metrics via its `XGraphics`) |
 | `java.util.logging` / commons-logging        | `Microsoft.Extensions.Logging` abstractions       |
 | `javax.xml.transform` / SAX / DOM            | `System.Xml` (`XmlReader`, `XDocument`, `XslCompiledTransform`) |
@@ -140,8 +140,8 @@ that stack with modern, cross-platform, managed libraries:
 - **`Fop.Pdf`** — the low-level PDF object model: `PDFObject` base, `PDFName`, `PDFNumber`,
   `PDFString`/`PDFText`, `PDFArray`, `PDFDictionary`, `PDFReference`, `PDFNull`, with byte-faithful
   serialization and an `IPdfDocument` owner abstraction (full `PDFDocument` and encryption deferred).
-- **`Fop.Core`** — project established with the SixLabors dependencies wired in;
-  `Fop.Imaging.ImageDimensions` is the first ImageSharp-backed utility (image identify) and the seed
+- **`Fop.Core`** — project established with SkiaSharp wired in (no SixLabors packages: their
+  licence is not Apache-2.0); `Fop.Imaging.ImageDimensions` is the first SkiaSharp-backed utility (image identify) and the seed
   of the image pipeline.
 - **`Fop.Fo`** — the formatting-object layer: `FoLength`, the inheriting `PropertyList` (a modern
   reformulation of FOP's PropertyMaker subsystem) backed by the `PropertyCatalog` (FOP's ~280
