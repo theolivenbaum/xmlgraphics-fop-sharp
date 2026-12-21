@@ -10,7 +10,13 @@ pool:
   vmImage: 'windows-latest'
 
 steps:
-- task: NuGetToolInstaller@0
+# The push uses an API-key service connection, which needs NuGet 7.6 or later;
+# the agent's default nuget.exe is older.
+- task: NuGetToolInstaller@1
+  displayName: 'Use NuGet 7.6 or later'
+  inputs:
+    versionSpec: '>=7.6'
+    checkLatest: true
 
 
 - task: PowerShell@2
