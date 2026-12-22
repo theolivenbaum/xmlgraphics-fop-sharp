@@ -26,19 +26,44 @@ namespace Fop.Svg;
 /// shapes (<c>rect</c>, <c>circle</c>, <c>ellipse</c>, <c>line</c>, <c>polyline</c>, <c>polygon</c>),
 /// <c>path</c> (all commands, arcs converted to Beziers), grouping (<c>g</c>/<c>svg</c>/<c>a</c>) with
 /// <c>transform</c>, presentation attributes (and the <c>style</c> attribute) for fill/stroke/opacity,
-/// and simple <c>text</c>. Animation, scripting, filters, gradients, patterns, clipping and
-/// <c>&lt;use&gt;</c> references are not modelled (their elements are skipped or painted with their
-/// solid presentation colour).
+/// <c>clip-path</c>, <c>pattern</c> fills (repeated as shapes), embedded <c>image</c>s and <c>text</c>
+/// with its transform and <c>textLength</c>. A gradient paints as the mean colour of its stops.
+/// Animation, scripting, filters, masks and <c>&lt;use&gt;</c> references are not modelled (their
+/// elements are skipped).
 /// </summary>
 public static class SvgParser
 {
     /// <summary>The SVG namespace URI.</summary>
     public const string SvgNamespace = "http://www.w3.org/2000/svg";
 
+    private const string XLinkNamespace = "http://www.w3.org/1999/xlink";
+
+    /// <summary>How deep elements may nest; anything deeper is not painted.</summary>
+    private const int MaxDepth = 200;
+
+    /// <summary>How many path segments one pattern fill may expand to before it paints as a solid colour.</summary>
+    private const int MaxPatternSegments = 100_000;
+
+    /// <summary>How many images one pattern fill may expand to.</summary>
+    private const int MaxPatternImages = 2_000;
+
     /// <summary>Parses an SVG document from its XML text.</summary>
     public static SvgGraphic Parse(string svgXml)
     {
         ArgumentNullException.ThrowIfNull(svgXml);
+        using var text = new StringReader(svgXml);
+        return Parse(settings => XmlReader.Create(text, settings));
+    }
+
+    /// <summary>Parses an SVG document from its encoded bytes, honouring the declared encoding.</summary>
+    public static SvgGraphic Parse(Stream svg)
+    {
+        ArgumentNullException.ThrowIfNull(svg);
+        return Parse(settings => XmlReader.Create(svg, settings));
+    }
+
+    private static SvgGraphic Parse(Func<XmlReaderSettings, XmlReader> open)
+    {
         var settings = new XmlReaderSettings
         {
             DtdProcessing = DtdProcessing.Ignore,
@@ -46,8 +71,8 @@ public static class SvgParser
             IgnoreProcessingInstructions = true,
             MaxCharactersFromEntities = 1024,
         };
-        using var reader = XmlReader.Create(new StringReader(svgXml), settings);
-        XDocument doc = XDocument.Load(reader);
+        using XmlReader reader = open(settings);
+        XDocument doc = XDocument.Load(reader, LoadOptions.PreserveWhitespace);
         return Parse(doc.Root ?? throw new InvalidOperationException("SVG document has no root element."));
     }
 
@@ -89,16 +114,57 @@ public static class SvgParser
 
         SvgAspectRatio aspect = SvgAspectRatio.Parse(Attr(svg, "preserveAspectRatio"));
 
-        var shapes = new List<SvgShape>();
-        var texts = new List<SvgTextItem>();
-        Walk(svg, SvgMatrix.Identity, Style.Initial, shapes, texts);
+        var scene = new Scene(svg);
+        Walk(svg, SvgMatrix.Identity, Style.Initial, scene, depth: 0);
 
-        return new SvgGraphic(intrinsicW, intrinsicH, vbX, vbY, vbW, vbH, aspect, shapes, texts);
+        return new SvgGraphic(intrinsicW, intrinsicH, vbX, vbY, vbW, vbH, aspect, scene.Items);
     }
 
-    private static void Walk(XElement el, SvgMatrix ctm, Style style,
-        List<SvgShape> shapes, List<SvgTextItem> texts)
+    /// <summary>What a walk collects, and the elements that "#id" references resolve against.</summary>
+    private sealed class Scene
     {
+        private readonly Dictionary<string, XElement> byId = new(StringComparer.Ordinal);
+
+        public Scene(XElement root)
+        {
+            foreach (XElement el in root.DescendantsAndSelf())
+            {
+                if (el.Attribute("id") is { } id)
+                {
+                    byId.TryAdd(id.Value, el);
+                }
+            }
+        }
+
+        private Scene(Scene parent, bool inPattern, bool inClip)
+        {
+            byId = parent.byId;
+            InPattern = parent.InPattern || inPattern;
+            InClip = parent.InClip || inClip;
+        }
+
+        public List<SvgItem> Items { get; } = [];
+
+        /// <summary>Inside a pattern, fills may not be patterns; that also ends a reference cycle.</summary>
+        public bool InPattern { get; }
+
+        /// <summary>Inside a clip outline, clips are not followed; that also ends a reference cycle.</summary>
+        public bool InClip { get; }
+
+        public Scene ForPattern() => new(this, inPattern: true, inClip: false);
+
+        public Scene ForClip() => new(this, inPattern: false, inClip: true);
+
+        public XElement? Find(string? id) => id is not null && byId.TryGetValue(id, out XElement? el) ? el : null;
+    }
+
+    private static void Walk(XElement el, SvgMatrix ctm, Style style, Scene scene, int depth)
+    {
+        if (depth > MaxDepth || Attr(el, "display")?.Trim() == "none")
+        {
+            return;
+        }
+
         SvgMatrix local = ctm;
         string? transform = Attr(el, "transform");
         if (transform is not null)
@@ -107,6 +173,10 @@ public static class SvgParser
         }
 
         Style s = style.With(el);
+        if (!scene.InClip && ReferenceId(Attr(el, "clip-path")) is { } clipId && scene.Find(clipId) is { } clipPath)
+        {
+            s = s with { Clips = [.. s.Clips, ClipOf(clipPath, local, scene)] };
+        }
 
         switch (el.Name.LocalName)
         {
@@ -116,50 +186,54 @@ public static class SvgParser
             case "switch":
                 foreach (XElement child in el.Elements())
                 {
-                    Walk(child, local, s, shapes, texts);
+                    Walk(child, local, s, scene, depth + 1);
                 }
 
                 break;
 
             case "rect":
-                EmitRect(el, local, s, shapes);
+                EmitRect(el, local, s, scene);
                 break;
 
             case "circle":
-                EmitEllipse(Num(el, "cx"), Num(el, "cy"), Num(el, "r"), Num(el, "r"), local, s, shapes);
+                EmitEllipse(Num(el, "cx"), Num(el, "cy"), Num(el, "r"), Num(el, "r"), local, s, scene);
                 break;
 
             case "ellipse":
-                EmitEllipse(Num(el, "cx"), Num(el, "cy"), Num(el, "rx"), Num(el, "ry"), local, s, shapes);
+                EmitEllipse(Num(el, "cx"), Num(el, "cy"), Num(el, "rx"), Num(el, "ry"), local, s, scene);
                 break;
 
             case "line":
-                EmitLine(el, local, s, shapes);
+                EmitLine(el, local, s, scene);
                 break;
 
             case "polyline":
-                EmitPoly(el, local, s, shapes, close: false);
+                EmitPoly(el, local, s, scene, close: false);
                 break;
 
             case "polygon":
-                EmitPoly(el, local, s, shapes, close: true);
+                EmitPoly(el, local, s, scene, close: true);
                 break;
 
             case "path":
-                EmitPath(el, local, s, shapes);
+                EmitPath(el, local, s, scene);
                 break;
 
             case "text":
-                EmitText(el, local, s, texts);
+                EmitText(el, local, s, scene);
                 break;
 
-            // defs/symbol/clipPath/mask/title/desc/metadata/style/use and unknown: not rendered here.
+            case "image":
+                EmitImage(el, local, s, scene);
+                break;
+
+            // defs/symbol/clipPath/pattern/mask/title/desc/metadata/style/use and unknown: not rendered here.
             default:
                 break;
         }
     }
 
-    private static void EmitRect(XElement el, SvgMatrix ctm, Style s, List<SvgShape> shapes)
+    private static void EmitRect(XElement el, SvgMatrix ctm, Style s, Scene scene)
     {
         double x = Num(el, "x"), y = Num(el, "y");
         double w = Num(el, "width"), h = Num(el, "height");
@@ -198,11 +272,11 @@ public static class SvgParser
             local.Add(new SvgPathSegment(SvgVerb.Close));
         }
 
-        AddShape(shapes, local, ctm, s, fillable: true);
+        AddShape(scene, local, ctm, s, fillable: true);
     }
 
     private static void EmitEllipse(double cx, double cy, double rx, double ry,
-        SvgMatrix ctm, Style s, List<SvgShape> shapes)
+        SvgMatrix ctm, Style s, Scene scene)
     {
         if (rx <= 0 || ry <= 0)
         {
@@ -219,20 +293,20 @@ public static class SvgParser
             new(SvgVerb.CubicTo, cx + kx, cy - ry, cx + rx, cy - ky, cx + rx, cy),
             new(SvgVerb.Close),
         };
-        AddShape(shapes, local, ctm, s, fillable: true);
+        AddShape(scene, local, ctm, s, fillable: true);
     }
 
-    private static void EmitLine(XElement el, SvgMatrix ctm, Style s, List<SvgShape> shapes)
+    private static void EmitLine(XElement el, SvgMatrix ctm, Style s, Scene scene)
     {
         var local = new List<SvgPathSegment>
         {
             new(SvgVerb.MoveTo, Num(el, "x1"), Num(el, "y1")),
             new(SvgVerb.LineTo, Num(el, "x2"), Num(el, "y2")),
         };
-        AddShape(shapes, local, ctm, s, fillable: false);
+        AddShape(scene, local, ctm, s, fillable: false);
     }
 
-    private static void EmitPoly(XElement el, SvgMatrix ctm, Style s, List<SvgShape> shapes, bool close)
+    private static void EmitPoly(XElement el, SvgMatrix ctm, Style s, Scene scene, bool close)
     {
         double[] pts = ParseNumberList(Attr(el, "points") ?? string.Empty);
         if (pts.Length < 4)
@@ -251,10 +325,10 @@ public static class SvgParser
             local.Add(new SvgPathSegment(SvgVerb.Close));
         }
 
-        AddShape(shapes, local, ctm, s, fillable: true);
+        AddShape(scene, local, ctm, s, fillable: true);
     }
 
-    private static void EmitPath(XElement el, SvgMatrix ctm, Style s, List<SvgShape> shapes)
+    private static void EmitPath(XElement el, SvgMatrix ctm, Style s, Scene scene)
     {
         string? d = Attr(el, "d");
         if (string.IsNullOrWhiteSpace(d))
@@ -265,27 +339,257 @@ public static class SvgParser
         List<SvgPathSegment> local = SvgPathData.Parse(d);
         if (local.Count > 0)
         {
-            AddShape(shapes, local, ctm, s, fillable: true);
+            AddShape(scene, local, ctm, s, fillable: true);
         }
     }
 
-    private static void EmitText(XElement el, SvgMatrix ctm, Style s, List<SvgTextItem> texts)
+    private static void EmitImage(XElement el, SvgMatrix ctm, Style s, Scene scene)
+    {
+        double width = Num(el, "width"), height = Num(el, "height");
+        string? href = el.Attribute("href")?.Value ?? el.Attribute(XName.Get("href", XLinkNamespace))?.Value;
+        if (width <= 0 || height <= 0 || string.IsNullOrWhiteSpace(href))
+        {
+            return;
+        }
+
+        SvgMatrix matrix = ctm.Multiply(SvgMatrix.Translate(Num(el, "x"), Num(el, "y")));
+        scene.Items.Add(new SvgImage(href.Trim(), matrix, width, height,
+            SvgAspectRatio.Parse(Attr(el, "preserveAspectRatio"))) { Clips = s.Clips });
+    }
+
+    /// <summary>
+    /// The outline of a <c>clipPath</c> element, the union of its shapes, in the user space of the
+    /// element that references it. <c>objectBoundingBox</c> units are not modelled.
+    /// </summary>
+    private static SvgClip ClipOf(XElement clipPath, SvgMatrix ctm, Scene scene)
+    {
+        Scene content = scene.ForClip();
+        SvgMatrix local = Attr(clipPath, "transform") is { } t ? ctm.Multiply(SvgTransform.Parse(t)) : ctm;
+        bool evenOdd = false;
+        foreach (XElement child in clipPath.Elements())
+        {
+            // Every shape counts whatever its paint, so each is walked as if filled.
+            Walk(child, local, Style.Initial with { ForceFill = true }, content, depth: MaxDepth);
+            evenOdd |= Attr(child, "clip-rule")?.Trim() == "evenodd";
+        }
+
+        return new SvgClip([.. content.Items.OfType<SvgShape>().SelectMany(shape => shape.Segments)], evenOdd);
+    }
+
+    /// <summary>The id of a <c>url(#id)</c> reference, or <c>null</c> when the value is not one.</summary>
+    private static string? ReferenceId(string? value)
+    {
+        if (value is null || !value.AsSpan().TrimStart().StartsWith("url(", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        int open = value.IndexOf('(');
+        int close = value.IndexOf(')', open);
+        string target = value[(open + 1)..(close < 0 ? value.Length : close)].Trim().Trim('\'', '"');
+        return target.StartsWith('#') ? target[1..] : null;
+    }
+
+    /// <summary>
+    /// Paints <paramref name="outline"/> with a <c>pattern</c>: the pattern's shapes are repeated over the
+    /// outline's bounds and clipped to it. Tile overflow is not clipped, so a pattern whose content leaves
+    /// its tile overlaps its neighbours. Returns <c>false</c> when the pattern cannot be repeated (no
+    /// size, or too many tiles).
+    /// </summary>
+    private static bool EmitPattern(XElement pattern, List<SvgPathSegment> outline, SvgMatrix ctm, Style s,
+        Scene scene)
+    {
+        double w = Num(pattern, "width"), h = Num(pattern, "height");
+        if (w <= 0 || h <= 0)
+        {
+            return false;
+        }
+
+        // Bounds of the shape, by its control points.
+        var points = outline.SelectMany(Points).ToList();
+        if (points.Count == 0)
+        {
+            return false;
+        }
+
+        double minX = points.Min(p => p.X), maxX = points.Max(p => p.X);
+        double minY = points.Min(p => p.Y), maxY = points.Max(p => p.Y);
+
+        double x = Num(pattern, "x"), y = Num(pattern, "y");
+        if (Attr(pattern, "patternUnits")?.Trim() != "userSpaceOnUse")
+        {
+            // The default units are fractions of the shape's bounding box.
+            x = minX + x * (maxX - minX);
+            y = minY + y * (maxY - minY);
+            w *= maxX - minX;
+            h *= maxY - minY;
+        }
+
+        SvgMatrix toUser = Attr(pattern, "patternTransform") is { } t ? SvgTransform.Parse(t) : SvgMatrix.Identity;
+        double det = toUser.A * toUser.D - toUser.B * toUser.C;
+        if (Math.Abs(det) < 1e-12 || w <= 0 || h <= 0)
+        {
+            return false;
+        }
+
+        // The tiles that reach the shape: its corners in pattern space, in units of a tile.
+        double i0 = double.MaxValue, i1 = double.MinValue, j0 = double.MaxValue, j1 = double.MinValue;
+        foreach ((double ux, double uy) in new[] { (minX, minY), (maxX, minY), (minX, maxY), (maxX, maxY) })
+        {
+            double dx = ux - toUser.E, dy = uy - toUser.F;
+            double px = ((toUser.D * dx - toUser.C * dy) / det - x) / w;
+            double py = ((toUser.A * dy - toUser.B * dx) / det - y) / h;
+            i0 = Math.Min(i0, px);
+            i1 = Math.Max(i1, px);
+            j0 = Math.Min(j0, py);
+            j1 = Math.Max(j1, py);
+        }
+
+        (i0, i1, j0, j1) = (Math.Floor(i0), Math.Floor(i1), Math.Floor(j0), Math.Floor(j1));
+        double tiles = (i1 - i0 + 1) * (j1 - j0 + 1);
+
+        Scene tile = scene.ForPattern();
+        SvgMatrix content = ctm.Multiply(toUser);
+        foreach (XElement child in pattern.Elements())
+        {
+            Walk(child, content, Style.Initial.With(pattern), tile, depth: 0);
+        }
+
+        int segments = tile.Items.OfType<SvgShape>().Sum(shape => shape.Segments.Count);
+        int images = tile.Items.OfType<SvgImage>().Count();
+        if (!(tiles * segments <= MaxPatternSegments && tiles * images <= MaxPatternImages))
+        {
+            return false;
+        }
+
+        IReadOnlyList<SvgClip> clips =
+            [.. s.Clips, new SvgClip([.. outline.Select(seg => TransformSegment(seg, ctm))], s.EvenOdd)];
+
+        foreach (SvgItem item in tile.Items)
+        {
+            // One path holds every repeat of a shape, so a hatch stays one object however many lines it has.
+            var repeated = new List<SvgPathSegment>();
+            for (double j = j0; j <= j1; j++)
+            {
+                for (double i = i0; i <= i1; i++)
+                {
+                    var (ox, oy) = content.ApplyVector(i * w, j * h);
+                    SvgMatrix shift = SvgMatrix.Translate(ox, oy);
+                    if (item is SvgShape shape)
+                    {
+                        repeated.AddRange(shape.Segments.Select(seg => TransformSegment(seg, shift)));
+                    }
+                    else if (item is SvgImage image)
+                    {
+                        scene.Items.Add(image with { Matrix = shift.Multiply(image.Matrix), Clips = clips });
+                    }
+                }
+            }
+
+            if (item is SvgShape source)
+            {
+                scene.Items.Add(source with { Segments = repeated, Clips = clips });
+            }
+        }
+
+        return true;
+    }
+
+    private static IEnumerable<(double X, double Y)> Points(SvgPathSegment s)
+    {
+        if (s.Verb != SvgVerb.Close)
+        {
+            yield return (s.X0, s.Y0);
+        }
+
+        if (s.Verb is SvgVerb.QuadTo or SvgVerb.CubicTo)
+        {
+            yield return (s.X1, s.Y1);
+        }
+
+        if (s.Verb == SvgVerb.CubicTo)
+        {
+            yield return (s.X2, s.Y2);
+        }
+    }
+
+    /// <summary>
+    /// The one colour that stands in for a paint server: the mean of a gradient's stops, or of the colours a
+    /// pattern paints with. <c>null</c> when it has none.
+    /// </summary>
+    private static FopColor? MeanColor(XElement server, Scene scene)
+    {
+        var colors = new List<FopColor>();
+        if (server.Name.LocalName == "pattern")
+        {
+            if (scene.InPattern)
+            {
+                return null;
+            }
+
+            Scene tile = scene.ForPattern();
+            foreach (XElement child in server.Elements())
+            {
+                Walk(child, SvgMatrix.Identity, Style.Initial.With(server), tile, depth: 0);
+            }
+
+            colors.AddRange(tile.Items.OfType<SvgShape>().Select(shape => shape.Fill ?? shape.Stroke).OfType<FopColor>());
+        }
+        else
+        {
+            // A gradient may take its stops from another one; the bound stops a reference cycle.
+            XElement? gradient = server;
+            for (int hop = 0; gradient is not null && hop < 8 && colors.Count == 0; hop++)
+            {
+                foreach (XElement stop in gradient.Elements().Where(e => e.Name.LocalName == "stop"))
+                {
+                    if (Style.ParsePaint(Attr(stop, "stop-color") ?? "black", FopColor.FromRgb(0, 0, 0)) is { } color)
+                    {
+                        colors.Add(color);
+                    }
+                }
+
+                string? href = gradient.Attribute("href")?.Value
+                    ?? gradient.Attribute(XName.Get("href", XLinkNamespace))?.Value;
+                gradient = scene.Find(href?.TrimStart('#'));
+            }
+        }
+
+        return colors.Count == 0
+            ? null
+            : FopColor.FromRgb(
+                (int)colors.Average(c => c.Red), (int)colors.Average(c => c.Green), (int)colors.Average(c => c.Blue));
+    }
+
+    private static void EmitText(XElement el, SvgMatrix ctm, Style s, Scene scene)
     {
         // Concatenate the element's text and any tspan text (positions on tspan are not modelled).
         string text = string.Concat(el.DescendantNodes().OfType<XText>().Select(t => t.Value));
-        text = CollapseWhitespace(text);
-        if (text.Length == 0)
+        bool preserve = el.AncestorsAndSelf()
+            .Select(e => e.Attribute(XNamespace.Xml + "space")?.Value)
+            .FirstOrDefault(v => v is not null) == "preserve";
+        text = preserve
+            ? text.Replace("\r\n", " ").Replace('\n', ' ').Replace('\r', ' ').Replace('\t', ' ')
+            : CollapseWhitespace(text);
+        double scale = ctm.MeanScale;
+        if (text.Length == 0 || scale <= 0 || s.ForceFill)
         {
             return;
         }
 
         var (x, y) = ctm.Apply(Num(el, "x"), Num(el, "y"));
         FopColor fill = s.Fill ?? FopColor.FromRgb(0, 0, 0);
-        double fontSize = s.FontSize * ctm.MeanScale;
-        texts.Add(new SvgTextItem(x, y, text, s.FontFamily, fontSize, fill, s.Bold, s.Italic, s.TextAnchor));
+        double fontSize = s.FontSize * scale;
+        scene.Items.Add(new SvgTextItem(x, y, text, s.FontFamily, fontSize, fill, s.Bold, s.Italic, s.TextAnchor)
+        {
+            Clips = s.Clips,
+            Transform = new SvgMatrix(ctm.A / scale, ctm.B / scale, ctm.C / scale, ctm.D / scale, 0, 0),
+            TextLength = NumOpt(el, "textLength") is double length and > 0 ? length * scale : null,
+            StretchGlyphs = Attr(el, "lengthAdjust")?.Trim() == "spacingAndGlyphs",
+        });
     }
 
-    private static void AddShape(List<SvgShape> shapes, List<SvgPathSegment> local, SvgMatrix ctm,
+    private static void AddShape(Scene scene, List<SvgPathSegment> local, SvgMatrix ctm,
         Style s, bool fillable)
     {
         var transformed = new List<SvgPathSegment>(local.Count);
@@ -296,13 +600,39 @@ public static class SvgParser
 
         FopColor? fill = fillable ? s.Fill : null;
         FopColor? stroke = s.Stroke;
+        if (s.ForceFill)
+        {
+            fill = FopColor.FromRgb(0, 0, 0);
+        }
+        else if (fillable && scene.Find(s.FillServer) is { } server)
+        {
+            bool painted = server.Name.LocalName == "pattern" && !scene.InPattern
+                && EmitPattern(server, local, ctm, s, scene);
+            fill = painted ? null : MeanColor(server, scene);
+        }
+
+        if (stroke is null && !s.ForceFill && scene.Find(s.StrokeServer) is { } strokeServer)
+        {
+            stroke = MeanColor(strokeServer, scene);
+        }
+
         if (fill is null && stroke is null)
         {
             return; // invisible
         }
 
-        double strokeWidth = stroke is not null ? s.StrokeWidth * ctm.MeanScale : 0;
-        shapes.Add(new SvgShape(transformed, fill, stroke, strokeWidth));
+        double scale = ctm.MeanScale;
+        double strokeWidth = stroke is not null ? s.StrokeWidth * scale : 0;
+        scene.Items.Add(new SvgShape(transformed, fill, stroke, strokeWidth)
+        {
+            Clips = s.Clips,
+            EvenOdd = s.EvenOdd,
+            Dashes = s.Dashes.Count == 0 ? s.Dashes : [.. s.Dashes.Select(d => d * scale)],
+            DashOffset = s.DashOffset * scale,
+            Cap = s.Cap,
+            Join = s.Join,
+            MiterLimit = s.MiterLimit,
+        });
     }
 
     private static SvgPathSegment TransformSegment(SvgPathSegment seg, SvgMatrix m)
@@ -551,6 +881,24 @@ public static class SvgParser
         public bool Bold { get; init; }
         public bool Italic { get; init; }
         public SvgTextAnchor TextAnchor { get; init; }
+        public bool EvenOdd { get; init; }
+        public IReadOnlyList<double> Dashes { get; init; } = [];
+        public double DashOffset { get; init; }
+        public SvgLineCap Cap { get; init; }
+        public SvgLineJoin Join { get; init; }
+        public double MiterLimit { get; init; } = 4;
+
+        /// <summary>The clips in force: not a property in SVG, but it reaches every descendant like one.</summary>
+        public IReadOnlyList<SvgClip> Clips { get; init; } = [];
+
+        /// <summary>Emit every shape as filled: a clip outline counts whatever its paint.</summary>
+        public bool ForceFill { get; init; }
+
+        /// <summary>The id of the paint server the fill names, or <c>null</c>.</summary>
+        public string? FillServer => ReferenceId(FillPaint);
+
+        /// <summary>The id of the paint server the stroke names, or <c>null</c>.</summary>
+        public string? StrokeServer => ReferenceId(StrokePaint);
 
         // The raw paint keywords are tracked so opacity changes on a descendant recompose the colour.
         private string FillPaint { get; init; } = "black";
@@ -624,6 +972,56 @@ public static class SvgParser
                 s = s with { StrokeWidth = w };
             }
 
+            if (Attr(el, "fill-rule") is { } rule)
+            {
+                s = s with { EvenOdd = rule.Trim() == "evenodd" };
+            }
+
+            if (Attr(el, "stroke-dasharray") is { } dashArray)
+            {
+                double[] dashes = ParseNumberList(dashArray);
+
+                // An odd list repeats to an even one; no positive length at all means a solid line.
+                bool solid = dashes.Any(d => d < 0) || !dashes.Any(d => d > 0);
+                s = s with { Dashes = solid ? [] : dashes.Length % 2 == 0 ? dashes : [.. dashes, .. dashes] };
+            }
+
+            if (ParseLength(Attr(el, "stroke-dashoffset")) is double dashOffset)
+            {
+                s = s with { DashOffset = dashOffset };
+            }
+
+            if (Attr(el, "stroke-linecap") is { } cap)
+            {
+                s = s with
+                {
+                    Cap = cap.Trim() switch
+                    {
+                        "round" => SvgLineCap.Round,
+                        "square" => SvgLineCap.Square,
+                        _ => SvgLineCap.Butt,
+                    },
+                };
+            }
+
+            if (Attr(el, "stroke-linejoin") is { } join)
+            {
+                s = s with
+                {
+                    Join = join.Trim() switch
+                    {
+                        "round" => SvgLineJoin.Round,
+                        "bevel" => SvgLineJoin.Bevel,
+                        _ => SvgLineJoin.Miter,
+                    },
+                };
+            }
+
+            if (ParseLength(Attr(el, "stroke-miterlimit")) is double miter and >= 1)
+            {
+                s = s with { MiterLimit = miter };
+            }
+
             string? ff = Attr(el, "font-family");
             if (ff is not null)
             {
@@ -684,7 +1082,7 @@ public static class SvgParser
             return FopColor.FromArgb(c.Red, c.Green, c.Blue, alpha);
         }
 
-        private static FopColor? ParsePaint(string paint, FopColor currentColor)
+        public static FopColor? ParsePaint(string paint, FopColor currentColor)
         {
             string p = paint.Trim();
             if (p.Length == 0 || p.Equals("none", StringComparison.OrdinalIgnoreCase)
@@ -698,7 +1096,7 @@ public static class SvgParser
                 return currentColor;
             }
 
-            // url(#...) paint servers (gradients/patterns) are not supported: skip the paint.
+            // A url(#...) paint server is resolved where the shape is known (see AddShape).
             if (p.StartsWith("url(", StringComparison.OrdinalIgnoreCase))
             {
                 return null;

@@ -15,6 +15,7 @@
 
 using Fop.Colors;
 using Fop.Layout;
+using Fop.Svg;
 using PdfSharp.Drawing;
 using PdfSharp.Drawing.Layout;
 using PdfSharp.Pdf;
@@ -67,7 +68,7 @@ public sealed class PdfRenderer
 
             foreach (ImageRun image in pageArea.Images)
             {
-                DrawImage(gfx, image);
+                DrawImage(gfx, image, baseline);
             }
 
             DrawVectors(gfx, pageArea.Vectors);
@@ -154,6 +155,18 @@ public sealed class PdfRenderer
         {
             if (run.Text.Length == 0)
             {
+                continue;
+            }
+
+            if (run.Transform != GlyphTransform.Identity)
+            {
+                // Draw the run upright at the origin of a coordinate system that carries its transform.
+                GlyphTransform t = run.Transform;
+                XGraphicsState state = gfx.Save();
+                gfx.MultiplyTransform(
+                    new XMatrix(t.A, t.B, t.C, t.D, run.XMpt / MptPerPoint, run.BaselineYMpt / MptPerPoint));
+                DrawRuns(gfx, [run with { XMpt = 0, BaselineYMpt = 0, Transform = GlyphTransform.Identity }], baseline);
+                gfx.Restore(state);
                 continue;
             }
 
@@ -282,48 +295,200 @@ public sealed class PdfRenderer
     {
         foreach (VectorPath vector in vectors)
         {
-            XGraphicsPath? path = BuildPath(vector.Segments);
-            if (path is null)
+            if (vector.Clips.Count == 0)
             {
+                DrawVector(gfx, vector);
                 continue;
             }
 
-            XBrush? brush = vector.FillColor is { } fill ? new XSolidBrush(ToXColor(fill)) : null;
-            XPen? pen = vector.StrokeColor is { } stroke && vector.StrokeWidthMpt > 0
-                ? new XPen(ToXColor(stroke), Math.Max(0.1, vector.StrokeWidthMpt / MptPerPoint))
-                : null;
+            XGraphicsState state = gfx.Save();
+            Clip(gfx, vector.Clips);
+            DrawVector(gfx, vector);
+            gfx.Restore(state);
+        }
+    }
 
-            if (brush is not null && pen is not null)
+    /// <summary>Intersects the clip with each outline; the caller has saved the graphics state.</summary>
+    private static void Clip(XGraphics gfx, IReadOnlyList<ClipPath> clips)
+    {
+        foreach (ClipPath clip in clips)
+        {
+            if (BuildPath(clip.Segments, clip.EvenOdd) is { } outline)
             {
-                gfx.DrawPath(pen, brush, path);
+                gfx.IntersectClip(outline);
             }
-            else if (brush is not null)
+            else
             {
-                gfx.DrawPath(brush, path);
-            }
-            else if (pen is not null)
-            {
-                gfx.DrawPath(pen, path);
+                // An empty outline clips everything away.
+                gfx.IntersectClip(new XRect(0, 0, 0, 0));
             }
         }
     }
 
     /// <summary>
+    /// Paints a vector image: its items in document order, positioned from the image's corner. Runs of
+    /// items under the same clips share one saved graphics state.
+    /// </summary>
+    private void DrawGraphic(XGraphics gfx, ImageRun image, VectorGraphic graphic, XStringFormat baseline)
+    {
+        XGraphicsState outer = gfx.Save();
+        gfx.TranslateTransform(image.XMpt / MptPerPoint, image.YMpt / MptPerPoint);
+
+        IReadOnlyList<ClipPath> clips = [];
+        XGraphicsState? clipped = null;
+        foreach (GraphicItem item in graphic.Items)
+        {
+            if (!ReferenceEquals(item.Clips, clips) && (item.Clips.Count > 0 || clips.Count > 0))
+            {
+                if (clipped is not null)
+                {
+                    gfx.Restore(clipped);
+                    clipped = null;
+                }
+
+                if (item.Clips.Count > 0)
+                {
+                    clipped = gfx.Save();
+                    Clip(gfx, item.Clips);
+                }
+
+                clips = item.Clips;
+            }
+
+            switch (item)
+            {
+                case GraphicPath path:
+                    DrawVector(gfx, path.Path);
+                    break;
+
+                case GraphicText text:
+                    DrawRuns(gfx, [text.Run], baseline);
+                    break;
+
+                case GraphicImage picture when TryLoadImageSource(null, picture.Bytes) is { } loaded:
+                    using (loaded)
+                    {
+                        XGraphicsState state = gfx.Save();
+                        gfx.MultiplyTransform(new XMatrix(
+                            picture.A / MptPerPoint, picture.B / MptPerPoint,
+                            picture.C / MptPerPoint, picture.D / MptPerPoint,
+                            picture.E / MptPerPoint, picture.F / MptPerPoint));
+                        gfx.DrawImage(loaded, 0, 0, 1, 1);
+                        gfx.Restore(state);
+                    }
+
+                    break;
+            }
+        }
+
+        if (clipped is not null)
+        {
+            gfx.Restore(clipped);
+        }
+
+        gfx.Restore(outer);
+    }
+
+    private static void DrawVector(XGraphics gfx, VectorPath vector)
+    {
+        XBrush? brush = vector.FillColor is { } fill ? new XSolidBrush(ToXColor(fill)) : null;
+        XPen? pen = vector.StrokeColor is { } stroke && vector.StrokeWidthMpt > 0 ? ToPen(vector, stroke) : null;
+
+        if (brush is not null && BuildPath(vector.Segments, vector.EvenOdd) is { } area)
+        {
+            gfx.DrawPath(brush, area);
+        }
+
+        if (pen is null)
+        {
+            return;
+        }
+
+        // PdfSharp joins an open figure to the next one with a line, so each figure is stroked on its own.
+        foreach (IReadOnlyList<PathSegment> figure in Figures(vector.Segments))
+        {
+            if (BuildPath(figure, vector.EvenOdd, closeFigures: false) is { } outline)
+            {
+                gfx.DrawPath(pen, outline);
+            }
+        }
+    }
+
+    /// <summary>Splits a path before every move-to.</summary>
+    private static IEnumerable<IReadOnlyList<PathSegment>> Figures(IReadOnlyList<PathSegment> segments)
+    {
+        var figure = new List<PathSegment>();
+        foreach (PathSegment segment in segments)
+        {
+            if (segment.Verb == PathVerb.MoveTo && figure.Count > 0)
+            {
+                yield return figure;
+                figure = [];
+            }
+
+            figure.Add(segment);
+        }
+
+        if (figure.Count > 0)
+        {
+            yield return figure;
+        }
+    }
+
+    private static XPen ToPen(VectorPath vector, FopColor color)
+    {
+        double width = Math.Max(0.1, vector.StrokeWidthMpt / MptPerPoint);
+        var pen = new XPen(ToXColor(color), width)
+        {
+            LineCap = vector.Cap switch
+            {
+                SvgLineCap.Round => XLineCap.Round,
+                SvgLineCap.Square => XLineCap.Square,
+                _ => XLineCap.Flat,
+            },
+            LineJoin = vector.Join switch
+            {
+                SvgLineJoin.Round => XLineJoin.Round,
+                SvgLineJoin.Bevel => XLineJoin.Bevel,
+                _ => XLineJoin.Miter,
+            },
+            MiterLimit = vector.MiterLimit,
+        };
+        if (vector.DashesMpt.Count > 0)
+        {
+            // PdfSharp counts dashes in pen widths and refuses zero, which is how a dot is written.
+            pen.DashPattern = [.. vector.DashesMpt.Select(d => Math.Max(0.001, d / MptPerPoint / width))];
+            pen.DashOffset = vector.DashOffsetMpt / MptPerPoint / width;
+        }
+
+        return pen;
+    }
+
+    /// <summary>
     /// Builds an <see cref="XGraphicsPath"/> from area-tree path segments, tracking the current point
     /// to feed PdfSharp's start-point-based segment API and converting quadratic Beziers to cubics.
-    /// Returns <c>null</c> when the path has no drawable segments.
+    /// Returns <c>null</c> when the path has no drawable segments. Filling and clipping treat every figure
+    /// as closed, and closing it is what keeps PdfSharp from joining it to the next.
     /// </summary>
-    private static XGraphicsPath? BuildPath(IReadOnlyList<PathSegment> segments)
+    private static XGraphicsPath? BuildPath(IReadOnlyList<PathSegment> segments, bool evenOdd,
+        bool closeFigures = true)
     {
-        var path = new XGraphicsPath { FillMode = XFillMode.Winding };
+        var path = new XGraphicsPath { FillMode = evenOdd ? XFillMode.Alternate : XFillMode.Winding };
         double curX = 0, curY = 0, startX = 0, startY = 0;
-        bool any = false;
+        bool any = false, open = false;
 
         foreach (PathSegment seg in segments)
         {
+            open |= seg.Verb is PathVerb.LineTo or PathVerb.QuadTo or PathVerb.CubicTo;
             switch (seg.Verb)
             {
                 case PathVerb.MoveTo:
+                    if (closeFigures && open)
+                    {
+                        path.CloseFigure();
+                    }
+
+                    open = false;
                     path.StartFigure();
                     curX = startX = seg.X0 / MptPerPoint;
                     curY = startY = seg.Y0 / MptPerPoint;
@@ -365,6 +530,7 @@ public sealed class PdfRenderer
                 }
 
                 case PathVerb.Close:
+                    open = false;
                     path.CloseFigure();
                     curX = startX; curY = startY;
                     break;
@@ -405,7 +571,7 @@ public sealed class PdfRenderer
 
             foreach (ImageRun image in group.Images)
             {
-                DrawImage(gfx, image);
+                DrawImage(gfx, image, baseline);
             }
 
             DrawVectors(gfx, group.Vectors);
@@ -455,8 +621,14 @@ public sealed class PdfRenderer
         return new LinkArea(minX, minY, maxX - minX, maxY - minY, link.TargetPageIndex, link.Uri);
     }
 
-    private static void DrawImage(XGraphics gfx, ImageRun image)
+    private void DrawImage(XGraphics gfx, ImageRun image, XStringFormat baseline)
     {
+        if (image.Graphic is { } graphic)
+        {
+            DrawGraphic(gfx, image, graphic, baseline);
+            return;
+        }
+
         double x = image.XMpt / MptPerPoint;
         double y = image.YMpt / MptPerPoint;
         double w = image.WidthMpt / MptPerPoint;

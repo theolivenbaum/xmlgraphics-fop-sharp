@@ -163,8 +163,9 @@ that stack with modern, cross-platform, managed libraries:
 - **`Fop.Svg`** — a dependency-light SVG parser (replacing Batik) that flattens a static SVG subset
   (basic shapes, `path` with arc→Bezier conversion, `g`/`transform`, presentation attributes + the
   `style` attribute for fill/stroke/opacity, simple `text`) into renderer-neutral vector primitives.
+  Clips, `pattern` fills, dashes, embedded images and `textLength` are covered; see TODO.md for what is not.
   `Fop.Layout` scales these onto an `fo:instream-foreign-object`'s content box as area-tree
-  `VectorPath`s/`TextRun`s; the PdfSharp renderer paints them.
+  `VectorPath`s/`TextRun`s. An SVG `fo:external-graphic` becomes an `ImageRun` with a `VectorGraphic`.
 - **`Fop.Render.Pdf.Native`** — a native, **PdfSharp-free** PDF renderer built on the `Fop.Pdf` object
   model: it writes the file structure (objects/xref/trailer) directly and emits pages, text, vector
   graphics, rules/backgrounds, link annotations, transformed groups (rotated containers under a
@@ -228,7 +229,7 @@ A **working end-to-end FO→PDF pipeline** exists for a substantial XSL-FO subse
   (90/180/270) via a transform group rendered with PdfSharp transforms; a `fo:basic-link` inside a
   rotated container becomes a page-space link annotation whose rect is the axis-aligned bounding box
   of its transformed corners;
-- **embedded SVG** (`fo:instream-foreign-object`) — a static SVG subset flattened to vector paths and
+- **embedded SVG** (`fo:instream-foreign-object`, or an SVG file as `fo:external-graphic`) — a static SVG subset flattened to vector paths and
   painted to PDF (the `Fop.Svg` parser; no Batik dependency);
 - **text-decoration** (underline/overline/line-through) painted **over** the glyphs, positioned from
   the font descender/cap-height and coloured by the FO that declares the decoration -- matching FOP's

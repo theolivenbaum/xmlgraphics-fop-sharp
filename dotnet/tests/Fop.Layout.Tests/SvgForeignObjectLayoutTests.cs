@@ -83,6 +83,17 @@ public sealed class SvgForeignObjectLayoutTests
     }
 
     [Fact]
+    public void StrokeAndFontSizesScaleOnce()
+    {
+        const string svg =
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\">" +
+            "<rect width=\"9\" height=\"9\" stroke=\"red\" stroke-width=\"2\"/><text font-size=\"10\">Hi</text></svg>";
+        AreaTree tree = LayOut(Document(svg, "content-width=\"200pt\" content-height=\"200pt\""));
+        Assert.Equal(4_000, Assert.Single(tree.Pages[0].Vectors).StrokeWidthMpt, 1);
+        Assert.Equal(20_000, Assert.Single(tree.Pages[0].TextRuns, r => r.Text == "Hi").Font.SizeMpt, 1);
+    }
+
+    [Fact]
     public void UnparseableForeignContentStillReservesBox()
     {
         // No SVG: a border makes the reserved box observable even though there is no graphic.

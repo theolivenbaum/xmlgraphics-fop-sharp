@@ -44,6 +44,46 @@ public readonly record struct SvgPathSegment(
     SvgVerb Verb, double X0 = 0, double Y0 = 0, double X1 = 0, double Y1 = 0, double X2 = 0, double Y2 = 0);
 
 /// <summary>
+/// One clipping region: whatever it applies to paints only inside <paramref name="Segments"/>.
+/// </summary>
+/// <param name="Segments">The clip outline, in user coordinates.</param>
+/// <param name="EvenOdd">Whether the outline uses the even-odd rule instead of nonzero winding.</param>
+public sealed record SvgClip(IReadOnlyList<SvgPathSegment> Segments, bool EvenOdd);
+
+/// <summary>Something an SVG document paints; a document is an ordered list of these.</summary>
+public abstract record SvgItem
+{
+    /// <summary>The clips in force, all of which apply. Items under the same clips share the list.</summary>
+    public IReadOnlyList<SvgClip> Clips { get; init; } = [];
+}
+
+/// <summary>The SVG <c>stroke-linecap</c> values.</summary>
+public enum SvgLineCap
+{
+    /// <summary>The stroke ends at the end point (the default).</summary>
+    Butt,
+
+    /// <summary>The stroke ends in a half circle.</summary>
+    Round,
+
+    /// <summary>The stroke extends half its width past the end point.</summary>
+    Square,
+}
+
+/// <summary>The SVG <c>stroke-linejoin</c> values.</summary>
+public enum SvgLineJoin
+{
+    /// <summary>A sharp corner, up to the miter limit (the default).</summary>
+    Miter,
+
+    /// <summary>A rounded corner.</summary>
+    Round,
+
+    /// <summary>A cut-off corner.</summary>
+    Bevel,
+}
+
+/// <summary>
 /// A single filled and/or stroked shape from an SVG document, reduced to a flat path in user
 /// coordinates. <see cref="Fill"/>/<see cref="Stroke"/> are <c>null</c> when that paint is absent
 /// (<c>none</c>). <see cref="StrokeWidth"/> is in user units (with any element-transform scale already
@@ -57,11 +97,42 @@ public sealed record SvgShape(
     IReadOnlyList<SvgPathSegment> Segments,
     FopColor? Fill,
     FopColor? Stroke,
-    double StrokeWidth);
+    double StrokeWidth) : SvgItem
+{
+    /// <summary>Whether the fill uses the even-odd rule instead of nonzero winding.</summary>
+    public bool EvenOdd { get; init; }
+
+    /// <summary>The dash lengths in user units (an even count), or empty for a solid stroke.</summary>
+    public IReadOnlyList<double> Dashes { get; init; } = [];
+
+    /// <summary>Where in the dash pattern the stroke starts, in user units.</summary>
+    public double DashOffset { get; init; }
+
+    /// <summary>The line cap.</summary>
+    public SvgLineCap Cap { get; init; }
+
+    /// <summary>The line join.</summary>
+    public SvgLineJoin Join { get; init; }
+
+    /// <summary>The miter limit (the SVG default is 4).</summary>
+    public double MiterLimit { get; init; } = 4;
+}
 
 /// <summary>
-/// A run of SVG <c>&lt;text&gt;</c> content positioned at its anchor point in user coordinates. Only
-/// simple, axis-aligned text is modelled (no rotation/skew); the anchor is the text baseline origin.
+/// An embedded image. <paramref name="Matrix"/> maps the image rectangle, (0,0) to
+/// (<paramref name="Width"/>, <paramref name="Height"/>), to user coordinates.
+/// </summary>
+/// <param name="Href">The image reference; only "data:" references are self-contained.</param>
+/// <param name="Matrix">Maps the image rectangle to user coordinates.</param>
+/// <param name="Width">The rectangle's width before the transform.</param>
+/// <param name="Height">The rectangle's height before the transform.</param>
+/// <param name="AspectRatio">How the image fits the rectangle.</param>
+public sealed record SvgImage(
+    string Href, SvgMatrix Matrix, double Width, double Height, SvgAspectRatio AspectRatio) : SvgItem;
+
+/// <summary>
+/// A run of SVG <c>&lt;text&gt;</c> content positioned at its anchor point in user coordinates; the
+/// anchor is the text baseline origin.
 /// </summary>
 /// <param name="X">Baseline-origin x in user coordinates.</param>
 /// <param name="Y">Baseline-origin y in user coordinates.</param>
@@ -81,7 +152,20 @@ public sealed record SvgTextItem(
     FopColor Fill,
     bool Bold,
     bool Italic,
-    SvgTextAnchor Anchor);
+    SvgTextAnchor Anchor) : SvgItem
+{
+    /// <summary>
+    /// The rotation, skew or unequal scaling of the glyphs about the anchor, with the uniform scale
+    /// (already in <see cref="FontSize"/>) and the translation removed. Identity for upright text.
+    /// </summary>
+    public SvgMatrix Transform { get; init; } = SvgMatrix.Identity;
+
+    /// <summary>The width the text is fitted to (<c>textLength</c>), in the units of <see cref="FontSize"/>.</summary>
+    public double? TextLength { get; init; }
+
+    /// <summary>Whether fitting stretches the glyphs too (<c>spacingAndGlyphs</c>) or only the spacing.</summary>
+    public bool StretchGlyphs { get; init; }
+}
 
 /// <summary>
 /// The alignment part of an SVG <c>preserveAspectRatio</c>: how the (uniformly scaled) viewBox is
@@ -180,8 +264,7 @@ public enum SvgTextAnchor
 /// <param name="ViewBoxWidth">viewBox width.</param>
 /// <param name="ViewBoxHeight">viewBox height.</param>
 /// <param name="AspectRatio">The <c>preserveAspectRatio</c> governing how the viewBox fits the viewport.</param>
-/// <param name="Shapes">The filled/stroked shapes, in document order (painted before text).</param>
-/// <param name="Texts">The text runs, in document order (painted after shapes).</param>
+/// <param name="Items">Everything the document paints, in paint order.</param>
 public sealed record SvgGraphic(
     double IntrinsicWidth,
     double IntrinsicHeight,
@@ -190,5 +273,11 @@ public sealed record SvgGraphic(
     double ViewBoxWidth,
     double ViewBoxHeight,
     SvgAspectRatio AspectRatio,
-    IReadOnlyList<SvgShape> Shapes,
-    IReadOnlyList<SvgTextItem> Texts);
+    IReadOnlyList<SvgItem> Items)
+{
+    /// <summary>The filled/stroked shapes, in document order.</summary>
+    public IReadOnlyList<SvgShape> Shapes => [.. Items.OfType<SvgShape>()];
+
+    /// <summary>The text runs, in document order.</summary>
+    public IReadOnlyList<SvgTextItem> Texts => [.. Items.OfType<SvgTextItem>()];
+}

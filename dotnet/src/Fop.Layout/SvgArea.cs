@@ -14,17 +14,12 @@
 // limitations under the License.
 
 using Fop.Fo;
+
+using System.IO.Compression;
+using System.Xml;
 using Fop.Svg;
 
 namespace Fop.Layout;
-
-/// <summary>
-/// The result of placing a parsed SVG graphic into a positioned viewport: the flattened vector paths
-/// and text runs in page (millipoint) coordinates, ready to add to a page or buffer.
-/// </summary>
-/// <param name="Paths">The filled/stroked paths, in page coordinates.</param>
-/// <param name="Texts">The text runs, in page coordinates.</param>
-internal readonly record struct PlacedSvg(IReadOnlyList<VectorPath> Paths, IReadOnlyList<TextRun> Texts);
 
 /// <summary>
 /// Bridges <c>Fop.Svg</c> to the area tree: parses embedded SVG markup and maps its user-space
@@ -37,6 +32,7 @@ internal readonly record struct PlacedSvg(IReadOnlyList<VectorPath> Paths, IRead
 internal static class SvgArea
 {
     private const double MptPerPoint = 1000.0;
+    private const long MaxUnzippedBytes = 256L * 1024 * 1024;
 
     /// <summary>
     /// Parses <paramref name="svgXml"/> and returns its natural size in millipoints (intrinsic
@@ -73,12 +69,101 @@ internal static class SvgArea
     }
 
     /// <summary>
+    /// Loads an SVG image from its bytes or file, or returns <c>null</c> when the source is not an SVG
+    /// document. The content decides, not the name: the start must look like XML (or gzip, for .svgz)
+    /// before anything is parsed.
+    /// </summary>
+    public static SvgGraphic? TryLoad(string? path, byte[]? bytes)
+    {
+        try
+        {
+            using Stream? source = bytes is not null ? new MemoryStream(bytes, writable: false)
+                : !string.IsNullOrEmpty(path) && File.Exists(path) ? File.OpenRead(path)
+                : null;
+            if (source is null)
+            {
+                return null;
+            }
+
+            Span<byte> head = stackalloc byte[256];
+            head = head[..source.ReadAtLeast(head, head.Length, throwOnEndOfStream: false)];
+            source.Position = 0;
+            if (head.StartsWith((ReadOnlySpan<byte>)[0x1F, 0x8B]))
+            {
+                using var unzipped = new MemoryStream();
+                using (var gzip = new GZipStream(source, CompressionMode.Decompress))
+                {
+                    CopyAtMost(gzip, unzipped, MaxUnzippedBytes);
+                }
+
+                return ParseDocument(unzipped);
+            }
+
+            return LooksLikeXml(head) ? ParseDocument(source) : null;
+        }
+        catch (Exception)
+        {
+            // Best-effort, like every image: what cannot be read is drawn as a placeholder.
+            return null;
+        }
+    }
+
+    private static SvgGraphic? ParseDocument(Stream source)
+    {
+        source.Position = 0;
+        using (var reader = XmlReader.Create(source, new XmlReaderSettings { DtdProcessing = DtdProcessing.Ignore }))
+        {
+            if (reader.MoveToContent() != XmlNodeType.Element || reader.LocalName != "svg")
+            {
+                return null;
+            }
+        }
+
+        source.Position = 0;
+        return SvgParser.Parse(source);
+    }
+
+    /// <summary>Whether the first character after a byte order mark and white space is "&lt;".</summary>
+    private static bool LooksLikeXml(ReadOnlySpan<byte> head)
+    {
+        foreach (byte b in head)
+        {
+            // The bytes of the UTF-8 and UTF-16 marks, and the zero half of a UTF-16 character.
+            if (b is 0xEF or 0xBB or 0xBF or 0xFE or 0xFF or 0 or (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n')
+            {
+                continue;
+            }
+
+            return b == (byte)'<';
+        }
+
+        return false;
+    }
+
+    private static void CopyAtMost(Stream from, Stream to, long limit)
+    {
+        byte[] buffer = new byte[81920];
+        long total = 0;
+        int read;
+        while ((read = from.Read(buffer)) > 0)
+        {
+            total += read;
+            if (total > limit)
+            {
+                throw new InvalidDataException("The compressed SVG is too large.");
+            }
+
+            to.Write(buffer, 0, read);
+        }
+    }
+
+    /// <summary>
     /// Maps a parsed <paramref name="graphic"/> onto the viewport rectangle whose top-left is
     /// (<paramref name="leftMpt"/>, <paramref name="topMpt"/>) and whose size is
     /// (<paramref name="widthMpt"/>, <paramref name="heightMpt"/>), all in millipoints.
     /// </summary>
-    public static PlacedSvg Place(SvgGraphic graphic, double leftMpt, double topMpt,
-        double widthMpt, double heightMpt, IFontMeasurer? measurer = null)
+    public static IReadOnlyList<GraphicItem> Place(SvgGraphic graphic, double leftMpt, double topMpt,
+        double widthMpt, double heightMpt, IFontMeasurer? measurer = null, IImageResolver? images = null)
     {
         double vbW = graphic.ViewBoxWidth > 0 ? graphic.ViewBoxWidth : 1;
         double vbH = graphic.ViewBoxHeight > 0 ? graphic.ViewBoxHeight : 1;
@@ -105,47 +190,170 @@ internal static class SvgArea
         double MapX(double ux) => leftMpt + (ux - graphic.ViewBoxX) * scaleX;
         double MapY(double uy) => topMpt + (uy - graphic.ViewBoxY) * scaleY;
 
-        var paths = new List<VectorPath>(graphic.Shapes.Count);
-        foreach (SvgShape shape in graphic.Shapes)
+        PathSegment Map(SvgPathSegment s) => s.Verb switch
         {
-            var segs = new List<PathSegment>(shape.Segments.Count);
-            foreach (SvgPathSegment s in shape.Segments)
+            SvgVerb.MoveTo => PathSegment.Move(MapX(s.X0), MapY(s.Y0)),
+            SvgVerb.LineTo => PathSegment.Line(MapX(s.X0), MapY(s.Y0)),
+            SvgVerb.QuadTo => PathSegment.Quad(MapX(s.X0), MapY(s.Y0), MapX(s.X1), MapY(s.Y1)),
+            SvgVerb.CubicTo => PathSegment.Cubic(
+                MapX(s.X0), MapY(s.Y0), MapX(s.X1), MapY(s.Y1), MapX(s.X2), MapY(s.Y2)),
+            _ => PathSegment.ClosePath(),
+        };
+
+        // Items under one set of clips share the list; keep it shared, so a renderer can tell.
+        var clipLists = new Dictionary<IReadOnlyList<SvgClip>, IReadOnlyList<ClipPath>>(
+            ReferenceEqualityComparer.Instance);
+        IReadOnlyList<ClipPath> MapClips(IReadOnlyList<SvgClip> clips)
+        {
+            if (clips.Count == 0)
             {
-                segs.Add(s.Verb switch
+                return [];
+            }
+
+            if (!clipLists.TryGetValue(clips, out IReadOnlyList<ClipPath>? mapped))
+            {
+                mapped = [.. clips.Select(c => new ClipPath([.. c.Segments.Select(Map)], c.EvenOdd))];
+                clipLists[clips] = mapped;
+            }
+
+            return mapped;
+        }
+
+        var decoded = new Dictionary<string, byte[]?>(StringComparer.Ordinal);
+        var items = new List<GraphicItem>(graphic.Items.Count);
+        foreach (SvgItem item in graphic.Items)
+        {
+            switch (item)
+            {
+                case SvgShape shape:
+                    items.Add(new GraphicPath(new VectorPath([.. shape.Segments.Select(Map)], shape.Fill, shape.Stroke,
+                        shape.StrokeWidth * scaleMean)
+                    {
+                        EvenOdd = shape.EvenOdd,
+                        DashesMpt = [.. shape.Dashes.Select(d => d * scaleMean)],
+                        DashOffsetMpt = shape.DashOffset * scaleMean,
+                        Cap = shape.Cap,
+                        Join = shape.Join,
+                        MiterLimit = shape.MiterLimit,
+                        Clips = MapClips(shape.Clips),
+                    }));
+                    break;
+
+                case SvgTextItem text:
+                    items.Add(new GraphicText(
+                        PlaceText(text, MapX(text.X), MapY(text.Y), scaleX, scaleY, scaleMean, measurer),
+                        MapClips(text.Clips)));
+                    break;
+
+                case SvgImage image:
+                    if (!decoded.TryGetValue(image.Href, out byte[]? bytes))
+                    {
+                        bytes = decoded[image.Href] = DecodeImage(image.Href);
+                    }
+
+                    if (bytes is not null)
+                    {
+                        (double x, double y, double w, double h) = FitImage(image, bytes, images);
+                        SvgMatrix m = image.Matrix;
+                        (double ex, double ey) = m.Apply(x, y);
+                        items.Add(new GraphicImage(bytes,
+                            m.A * w * scaleX, m.B * w * scaleY, m.C * h * scaleX, m.D * h * scaleY,
+                            MapX(ex), MapY(ey), MapClips(image.Clips)));
+                    }
+
+                    break;
+            }
+        }
+
+        return items;
+    }
+
+    /// <summary>
+    /// Places a text run: its transform and the viewport scale, <c>textLength</c> fitting, and the shift
+    /// left of the anchor for middle/end alignment (along the baseline, so rotated text aligns too).
+    /// </summary>
+    private static TextRun PlaceText(SvgTextItem text, double x, double y, double scaleX, double scaleY,
+        double scaleMean, IFontMeasurer? measurer)
+    {
+        var font = new FontKey(text.FontFamily, text.FontSize * scaleMean, text.Bold ? 700 : 400,
+            text.Italic ? FontStyle.Italic : FontStyle.Normal);
+
+        SvgMatrix m = text.Transform;
+        double fx = scaleX / scaleMean, fy = scaleY / scaleMean;
+        double a = m.A * fx, b = m.B * fy, c = m.C * fx, d = m.D * fy;
+
+        double spacing = 0;
+        if (measurer is not null && (text.TextLength is not null || text.Anchor != SvgTextAnchor.Start))
+        {
+            double width = measurer.MeasureWidthMpt(text.Text, font);
+            if (text.TextLength is double length && width > 0)
+            {
+                double target = length * scaleMean;
+                if (text.StretchGlyphs)
                 {
-                    SvgVerb.MoveTo => PathSegment.Move(MapX(s.X0), MapY(s.Y0)),
-                    SvgVerb.LineTo => PathSegment.Line(MapX(s.X0), MapY(s.Y0)),
-                    SvgVerb.QuadTo => PathSegment.Quad(MapX(s.X0), MapY(s.Y0), MapX(s.X1), MapY(s.Y1)),
-                    SvgVerb.CubicTo => PathSegment.Cubic(
-                        MapX(s.X0), MapY(s.Y0), MapX(s.X1), MapY(s.Y1), MapX(s.X2), MapY(s.Y2)),
-                    _ => PathSegment.ClosePath(),
-                });
+                    a *= target / width;
+                    b *= target / width;
+                }
+                else if (text.Text.Length > 1)
+                {
+                    spacing = (target - width) / (text.Text.Length - 1);
+                    width = target;
+                }
             }
 
-            paths.Add(new VectorPath(segs, shape.Fill, shape.Stroke, shape.StrokeWidth * scaleMean * MptPerPoint));
-        }
-
-        var texts = new List<TextRun>(graphic.Texts.Count);
-        foreach (SvgTextItem t in graphic.Texts)
-        {
-            double fontMpt = t.FontSize * scaleMean * MptPerPoint;
-            int weight = t.Bold ? 700 : 400;
-            FontStyle style = t.Italic ? FontStyle.Italic : FontStyle.Normal;
-            var font = new FontKey(t.FontFamily, fontMpt, weight, style);
-
-            // text-anchor shifts the run left of the anchor point for middle/end alignment. The width
-            // scales with the x-axis scale (the run is laid horizontally in user space).
-            double x = MapX(t.X);
-            if (measurer is not null && t.Anchor != SvgTextAnchor.Start)
+            double shift = text.Anchor switch
             {
-                double widthScaled = measurer.MeasureWidthMpt(t.Text, font);
-                x -= t.Anchor == SvgTextAnchor.Middle ? widthScaled / 2 : widthScaled;
-            }
-
-            texts.Add(new TextRun(x, MapY(t.Y), t.Text, font, t.Fill));
+                SvgTextAnchor.Middle => width / 2,
+                SvgTextAnchor.End => width,
+                _ => 0,
+            };
+            x -= a * shift;
+            y -= b * shift;
         }
 
-        return new PlacedSvg(paths, texts);
+        // Rounding noise from the transforms must not turn upright text into transformed text.
+        bool upright = Math.Abs(a - 1) < 1e-6 && Math.Abs(d - 1) < 1e-6 && Math.Abs(b) < 1e-6 && Math.Abs(c) < 1e-6;
+        return new TextRun(x, y, text.Text, font, text.Fill, spacing)
+        {
+            Transform = upright ? GlyphTransform.Identity : new GlyphTransform(a, b, c, d),
+        };
+    }
+
+    /// <summary>The bytes of an embedded image, or <c>null</c>: a drawing does not reach outside itself.</summary>
+    private static byte[]? DecodeImage(string href)
+    {
+        if (!href.StartsWith("data:", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        try
+        {
+            return new Fop.Util.DataURIResolver().Resolve(href);
+        }
+        catch (Exception e) when (e is ArgumentException or FormatException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Where the picture sits in its rectangle under <c>preserveAspectRatio</c>. <c>slice</c> is fitted
+    /// like <c>meet</c>, and an unreadable size fills the rectangle.
+    /// </summary>
+    private static (double X, double Y, double W, double H) FitImage(SvgImage image, byte[] bytes,
+        IImageResolver? images)
+    {
+        if (image.AspectRatio.Align == SvgAspectAlign.None
+            || images?.Resolve(null, bytes) is not { WidthMpt: > 0, HeightMpt: > 0 } size)
+        {
+            return (0, 0, image.Width, image.Height);
+        }
+
+        double s = Math.Min(image.Width / size.WidthMpt, image.Height / size.HeightMpt);
+        double w = size.WidthMpt * s, h = size.HeightMpt * s;
+        return (AlignFactorX(image.AspectRatio.Align) * (image.Width - w),
+            AlignFactorY(image.AspectRatio.Align) * (image.Height - h), w, h);
     }
 
     /// <summary>The horizontal alignment fraction (0=min, 0.5=mid, 1=max) of an aspect alignment.</summary>

@@ -15,6 +15,7 @@
 
 using Fop.Colors;
 using Fop.Fo;
+using Fop.Svg;
 
 namespace Fop.Layout;
 
@@ -284,7 +285,21 @@ public sealed class AreaGroup
 /// </param>
 public sealed record TextRun(
     double XMpt, double BaselineYMpt, string Text, FontKey Font, FopColor Color,
-    double LetterSpacingMpt = 0, TextDecorationTraits Decoration = default);
+    double LetterSpacingMpt = 0, TextDecorationTraits Decoration = default)
+{
+    /// <summary>How the run is rotated, skewed or stretched about its baseline origin; identity for upright text.</summary>
+    public GlyphTransform Transform { get; init; } = GlyphTransform.Identity;
+}
+
+/// <summary>
+/// The linear part of an affine map about a text run's baseline origin, in top-left coordinates (y grows
+/// downward): (x, y) maps to (A*x + C*y, B*x + D*y).
+/// </summary>
+public readonly record struct GlyphTransform(double A, double B, double C, double D)
+{
+    /// <summary>Upright, unstretched text.</summary>
+    public static readonly GlyphTransform Identity = new(1, 0, 0, 1);
+}
 
 /// <summary>The kind of a <see cref="PathSegment"/> -- which drawing verb it represents.</summary>
 public enum PathVerb
@@ -342,7 +357,7 @@ public readonly record struct PathSegment(
 /// described by an ordered list of <see cref="PathSegment"/>s and painted with an optional fill and/or
 /// stroke. A renderer fills first (when <see cref="FillColor"/> is set) then strokes (when
 /// <see cref="StrokeColor"/> is set and <see cref="StrokeWidthMpt"/> is positive), using the nonzero
-/// winding rule (the SVG/PostScript default).
+/// winding rule (the SVG/PostScript default) unless <see cref="EvenOdd"/> is set.
 /// </summary>
 /// <param name="Segments">The ordered path segments.</param>
 /// <param name="FillColor">The fill colour, or <c>null</c> for no fill.</param>
@@ -352,7 +367,60 @@ public sealed record VectorPath(
     IReadOnlyList<PathSegment> Segments,
     FopColor? FillColor,
     FopColor? StrokeColor,
-    double StrokeWidthMpt);
+    double StrokeWidthMpt)
+{
+    /// <summary>Whether the fill uses the even-odd rule.</summary>
+    public bool EvenOdd { get; init; }
+
+    /// <summary>The dash lengths in millipoints, or empty for a solid stroke.</summary>
+    public IReadOnlyList<double> DashesMpt { get; init; } = [];
+
+    /// <summary>Where in the dash pattern the stroke starts, in millipoints.</summary>
+    public double DashOffsetMpt { get; init; }
+
+    /// <summary>The line cap.</summary>
+    public SvgLineCap Cap { get; init; }
+
+    /// <summary>The line join.</summary>
+    public SvgLineJoin Join { get; init; }
+
+    /// <summary>The miter limit; 10 is the PDF default.</summary>
+    public double MiterLimit { get; init; } = 10;
+
+    /// <summary>The clips the path paints under, all of which apply.</summary>
+    public IReadOnlyList<ClipPath> Clips { get; init; } = [];
+}
+
+/// <summary>A clipping region in the coordinates of the path it applies to.</summary>
+/// <param name="Segments">The clip outline.</param>
+/// <param name="EvenOdd">Whether the outline uses the even-odd rule.</param>
+public sealed record ClipPath(IReadOnlyList<PathSegment> Segments, bool EvenOdd);
+
+/// <summary>
+/// One thing a <see cref="VectorGraphic"/> paints, in millipoints from the graphic's top-left corner.
+/// Items under the same clips share the <see cref="Clips"/> list, so a renderer can set it up once.
+/// </summary>
+public abstract record GraphicItem(IReadOnlyList<ClipPath> Clips);
+
+/// <summary>A path of a vector graphic.</summary>
+public sealed record GraphicPath(VectorPath Path) : GraphicItem(Path.Clips);
+
+/// <summary>A text run of a vector graphic.</summary>
+public sealed record GraphicText(TextRun Run, IReadOnlyList<ClipPath> Clips) : GraphicItem(Clips);
+
+/// <summary>
+/// A raster image inside a vector graphic. The matrix maps the unit square, with the image's top-left
+/// corner at (0,0), to millipoints: (x, y) maps to (A*x + C*y + E, B*x + D*y + F).
+/// </summary>
+public sealed record GraphicImage(
+    byte[] Bytes, double A, double B, double C, double D, double E, double F,
+    IReadOnlyList<ClipPath> Clips) : GraphicItem(Clips);
+
+/// <summary>
+/// The content of an image that is a vector drawing (an SVG file), scaled to the image's size: its items
+/// in paint order, positioned from the image's top-left corner.
+/// </summary>
+public sealed record VectorGraphic(IReadOnlyList<GraphicItem> Items);
 
 /// <summary>A filled rectangle on a page (top-left origin, millipoints).</summary>
 /// <param name="XMpt">Left edge.</param>
@@ -379,7 +447,14 @@ public sealed record ImageRun(
     double WidthMpt,
     double HeightMpt,
     string? SourcePath,
-    byte[]? SourceBytes);
+    byte[]? SourceBytes)
+{
+    /// <summary>
+    /// The drawing to paint when the source is a vector image, or <c>null</c> for a raster one. It moves
+    /// with the image and never splits across pages.
+    /// </summary>
+    public VectorGraphic? Graphic { get; init; }
+}
 
 /// <summary>
 /// A tiled background image filling a box's <em>padding rectangle</em> (top-left origin, millipoints).
