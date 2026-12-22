@@ -20,7 +20,7 @@ namespace Fop.Svg;
 /// mapping a point (x,y) to (a*x + c*y + e, b*x + d*y + f). Used (in <c>double</c> precision) to
 /// accumulate SVG element transforms while flattening a document.
 /// </summary>
-internal readonly record struct SvgMatrix(double A, double B, double C, double D, double E, double F)
+public readonly record struct SvgMatrix(double A, double B, double C, double D, double E, double F)
 {
     /// <summary>The identity transform.</summary>
     public static readonly SvgMatrix Identity = new(1, 0, 0, 1, 0, 0);

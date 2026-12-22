@@ -196,11 +196,14 @@ Independent back-ends; port in priority order. Each can be its own project (`Fop
       or the `-txt`/`-md`/`-html` flags.
 - [ ] PostScript, AFP, PCL, RTF, intermediate XML — subsequent.
 - [ ] Image loading pipeline (`Fop.Imaging`) — built on SkiaSharp, TIFF on LibTiff.Net (single-strip CCITT G4 passed through as `CCITTFaxDecode`); `ImageDimensions` started. The PdfSharp renderer draws what PdfSharp cannot read through a lossless PNG (`PngTranscoder`).
-- [x] **SVG** (`fo:instream-foreign-object`) — `Fop.Svg` parses a static SVG subset (basic shapes,
+- [x] **SVG** (`fo:instream-foreign-object`, and `fo:external-graphic` when the source is an SVG or .svgz) — `Fop.Svg` parses a static SVG subset (basic shapes,
       `path` with arc→Bezier, `g`/`transform`, presentation attrs + `style`, simple `text`) into
       renderer-neutral vector primitives; `Fop.Layout` scales them onto the object's content box as
       area-tree `VectorPath`s/`TextRun`s and the PdfSharp renderer paints them (`Fop.Render.Pdf`
-      replacing Batik). Not modelled: gradients/patterns, filters, clipping, `<use>`, animation.
+      replacing Batik). An external SVG travels on its `ImageRun` as a `VectorGraphic`, painted in document
+      order. Clips, pattern fills (repeated as shapes, up to a limit), dashes, embedded `data:` images and
+      `textLength` are modelled; a gradient paints the mean colour of its stops. Not modelled: filters,
+      masks, `<use>`, animation, SVG in `background-image`, and partial opacity in the native renderer.
 - [x] **text-decoration** (underline/overline/line-through): painted over the glyphs (a line-through
       overlays the text) using FOP's `renderTextDecoration` geometry (thickness `descender/8`;
       underline `baseline + descender/2`, overline `baseline - 1.1*capHeight`, line-through
@@ -228,5 +231,5 @@ Independent back-ends; port in priority order. Each can be its own project (`Fop
 - [ ] CI workflow: `dotnet build` + `dotnet test` on the `dotnet/` solution.
 - [x] Decide SVG story: a dedicated, dependency-light SVG parser (`Fop.Svg`) flattens a static SVG
       subset to vector primitives painted by the existing PdfSharp renderer (no Batik, no
-      ImageSharp.Drawing dependency). Richer SVG (gradients, filters, clipping, `<use>`) is future work.
+      ImageSharp.Drawing dependency). Richer SVG (gradients, filters, `<use>`) is future work.
 - [ ] Replace `commons-logging` call sites with `Microsoft.Extensions.Logging`.

@@ -138,6 +138,9 @@ public sealed class LayoutEngine
     /// </summary>
     private readonly Dictionary<string, byte[]?> resolvedResources = new(StringComparer.Ordinal);
 
+    /// <summary>The SVG images parsed in this layout by URI; <c>null</c> marks a source that is not SVG.</summary>
+    private readonly Dictionary<string, SvgGraphic?> svgImages = new(StringComparer.Ordinal);
+
     /// <summary>
     /// The hyphenator consulted when a block enables <c>hyphenate</c> and a word does not fit on a line.
     /// Defaults to the embedded-pattern-backed <see cref="DefaultLineHyphenator"/>; tests may replace it
@@ -159,6 +162,7 @@ public sealed class LayoutEngine
         ArgumentNullException.ThrowIfNull(root);
 
         resolvedResources.Clear();
+        svgImages.Clear();
 
         // Pass 1: measure-only. Build the id-to-page map; citations render the placeholder.
         resolving = false;
@@ -211,6 +215,17 @@ public sealed class LayoutEngine
         byte[]? bytes = Fetch(uri);
         resolvedResources[uri] = bytes;
         return bytes is null ? (uri, null) : (null, bytes);
+    }
+
+    /// <summary>The drawing an image URI names, or <c>null</c> when it is not an SVG document.</summary>
+    private SvgGraphic? ResolveSvg(string uri, string? path, byte[]? bytes)
+    {
+        if (!svgImages.TryGetValue(uri, out SvgGraphic? graphic))
+        {
+            graphic = svgImages[uri] = SvgArea.TryLoad(path, bytes);
+        }
+
+        return graphic;
     }
 
     /// <summary>
@@ -1363,7 +1378,7 @@ public sealed class LayoutEngine
                 }
                 else
                 {
-                    tail.vectors.Add(v with { Segments = TranslateSegments(v.Segments, 0, -cut) });
+                    tail.vectors.Add(Translate(v, 0, -cut));
                 }
             }
 
@@ -1420,7 +1435,7 @@ public sealed class LayoutEngine
 
             foreach (VectorPath vector in vectors)
             {
-                target.Add(vector with { Segments = TranslateSegments(vector.Segments, dx, dy) });
+                target.Add(Translate(vector, dx, dy));
             }
 
             foreach (TextRun run in runs)
@@ -1433,6 +1448,14 @@ public sealed class LayoutEngine
                 target.Add(link with { XMpt = link.XMpt + dx, YMpt = link.YMpt + dy });
             }
         }
+
+        private static VectorPath Translate(VectorPath path, double dx, double dy) => path with
+        {
+            Segments = TranslateSegments(path.Segments, dx, dy),
+            Clips = path.Clips.Count == 0
+                ? path.Clips
+                : [.. path.Clips.Select(c => c with { Segments = TranslateSegments(c.Segments, dx, dy) })],
+        };
 
         /// <summary>Returns a copy of <paramref name="segments"/> with every point offset by (dx, dy).</summary>
         private static IReadOnlyList<PathSegment> TranslateSegments(
@@ -2208,11 +2231,16 @@ public sealed class LayoutEngine
             // two into bytes and leaves the first as a path.
             (string? path, byte[]? bytes) = engine.ResolveImageSource(source.Length > 0 ? source : null);
 
-            // Intrinsic size from the image (via the injected resolver, which reads pixel size + DPI).
+            // Intrinsic size from the drawing, for SVG, or from the image (via the injected resolver,
+            // which reads pixel size + DPI).
             // When no resolver is set or the image cannot be read, fall back to a 72pt square so an
             // unsized graphic still reserves a visible, square placeholder area.
             double defaultSize = FoLength.FromPoints(72).Millipoints;
-            ImageIntrinsics? intrinsic = engine.ImageResolver?.Resolve(path, bytes);
+            SvgGraphic? svg = source.Length > 0 ? engine.ResolveSvg(source, path, bytes) : null;
+            ImageIntrinsics? intrinsic = svg is not null
+                ? new ImageIntrinsics(FoLength.FromPoints(svg.IntrinsicWidth).Millipoints,
+                    FoLength.FromPoints(svg.IntrinsicHeight).Millipoints)
+                : engine.ImageResolver?.Resolve(path, bytes);
             double intrinsicWidth = intrinsic?.WidthMpt ?? defaultSize;
             double intrinsicHeight = intrinsic?.HeightMpt ?? defaultSize;
 
@@ -2230,7 +2258,9 @@ public sealed class LayoutEngine
             double imageX = leftMpt + box.LeftInsetMpt;
             double imageY = boxTop + box.TopInsetMpt;
 
-            sink.Add(new ImageRun(imageX, imageY, imageWidth, imageHeight, path, bytes));
+            VectorGraphic? drawing = svg is null ? null : new VectorGraphic(
+                SvgArea.Place(svg, 0, 0, imageWidth, imageHeight, engine.Measurer, engine.ImageResolver));
+            sink.Add(new ImageRun(imageX, imageY, imageWidth, imageHeight, path, bytes) { Graphic = drawing });
 
             engine.EmitBox(sink, box, leftMpt, boxTop, borderBoxWidth, borderBoxHeight);
 
@@ -2275,16 +2305,25 @@ public sealed class LayoutEngine
             {
                 double graphicX = leftMpt + box.LeftInsetMpt;
                 double graphicY = boxTop + box.TopInsetMpt;
-                PlacedSvg placed = SvgArea.Place(graphic, graphicX, graphicY, contentWidth, contentHeight,
-                    engine.Measurer);
-                foreach (VectorPath path in placed.Paths)
+                foreach (GraphicItem item in SvgArea.Place(graphic, graphicX, graphicY, contentWidth, contentHeight,
+                    engine.Measurer, engine.ImageResolver))
                 {
-                    sink.Add(path);
-                }
-
-                foreach (TextRun run in placed.Texts)
-                {
-                    sink.Add(run);
+                    switch (item)
+                    {
+                        case GraphicPath path:
+                            sink.Add(path.Path);
+                            break;
+                        case GraphicText text:
+                            sink.Add(text.Run);
+                            break;
+                        case GraphicImage:
+                            // Positioned from the page corner like its siblings, so the run sits there.
+                            sink.Add(new ImageRun(0, 0, contentWidth, contentHeight, null, null)
+                            {
+                                Graphic = new VectorGraphic([item]),
+                            });
+                            break;
+                    }
                 }
             }
 

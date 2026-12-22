@@ -20,6 +20,7 @@ using Fop.Colors;
 using Fop.Fo;
 using Fop.Imaging;
 using Fop.Layout;
+using Fop.Svg;
 
 namespace Fop.Render.Pdf.Native;
 
@@ -229,8 +230,17 @@ public sealed class NativePdfRenderer
             }
         }
 
+        void AddGraphics(IReadOnlyList<ImageRun> images)
+        {
+            foreach (GraphicText text in images.SelectMany(i => i.Graphic?.Items ?? []).OfType<GraphicText>())
+            {
+                Add(text.Run);
+            }
+        }
+
         foreach (PageArea page in tree.Pages)
         {
+            AddGraphics(page.Images);
             foreach (TextRun run in page.TextRuns)
             {
                 Add(run);
@@ -238,6 +248,7 @@ public sealed class NativePdfRenderer
 
             foreach (AreaGroup group in page.Groups)
             {
+                AddGraphics(group.Images);
                 foreach (TextRun run in group.TextRuns)
                 {
                     Add(run);
@@ -270,7 +281,7 @@ public sealed class NativePdfRenderer
 
         foreach (ImageRun image in page.Images)
         {
-            EmitImage(sb, image, pageHeightPt, doc, imageCache, xobjectsOnPage, enc);
+            EmitImage(sb, image, pageHeightPt, fonts, fontsOnPage, doc, imageCache, xobjectsOnPage, enc);
         }
 
         foreach (VectorPath path in page.Vectors)
@@ -326,7 +337,7 @@ public sealed class NativePdfRenderer
 
         foreach (ImageRun image in group.Images)
         {
-            EmitImage(sb, image, 0, doc, imageCache, xobjectsOnPage, enc);
+            EmitImage(sb, image, 0, fonts, fontsOnPage, doc, imageCache, xobjectsOnPage, enc);
         }
 
         foreach (VectorPath path in group.Vectors)
@@ -358,8 +369,8 @@ public sealed class NativePdfRenderer
             .Append(" re f\n");
     }
 
-    private static void EmitImage(StringBuilder sb, ImageRun image, double pageHeightPt,
-        PdfFile doc, Dictionary<string, int> imageCache, Dictionary<string, int> xobjectsOnPage,
+    private void EmitImage(StringBuilder sb, ImageRun image, double pageHeightPt,
+        FontResources fonts, Dictionary<string, int> fontsOnPage, PdfFile doc, Dictionary<string, int> imageCache, Dictionary<string, int> xobjectsOnPage,
         IObjectEncryptor enc)
     {
         double x = image.XMpt / MptPerPoint;
@@ -371,7 +382,13 @@ public sealed class NativePdfRenderer
             return;
         }
 
-        int? xobject = ResolveImageObject(image, doc, imageCache, enc);
+        if (image.Graphic is { } graphic)
+        {
+            EmitGraphic(sb, image, graphic, pageHeightPt, fonts, fontsOnPage, doc, imageCache, xobjectsOnPage, enc);
+            return;
+        }
+
+        int? xobject = ResolveImageObject(image.SourcePath, image.SourceBytes, doc, imageCache, enc);
         if (xobject is int num)
         {
             // Register a per-page resource key for the (possibly shared) XObject and draw it: the image
@@ -419,7 +436,7 @@ public sealed class NativePdfRenderer
         }
 
         int? xobject = ResolveImageObject(
-            new ImageRun(0, 0, 0, 0, background.SourcePath, background.SourceBytes), doc, imageCache, enc);
+            background.SourcePath, background.SourceBytes, doc, imageCache, enc);
         if (xobject is not int num)
         {
             return;
@@ -463,20 +480,23 @@ public sealed class NativePdfRenderer
     }
 
     /// <summary>
-    /// Returns the image XObject object number for <paramref name="image"/>, decoding and creating it
+    /// Returns the image XObject object number for an image source, decoding and creating it
     /// (and a soft-mask XObject for any alpha channel) on first use, or <c>null</c> when the image
-    /// cannot be decoded. Path-sourced images are shared across pages via <paramref name="imageCache"/>.
+    /// cannot be decoded. An image is embedded once, however often it is drawn: <paramref name="imageCache"/>
+    /// knows it by path, or by the hash of its bytes.
     /// </summary>
-    private static int? ResolveImageObject(ImageRun image, PdfFile doc, Dictionary<string, int> imageCache,
-        IObjectEncryptor enc)
+    private static int? ResolveImageObject(string? path, byte[]? bytes, PdfFile doc,
+        Dictionary<string, int> imageCache, IObjectEncryptor enc)
     {
-        string? cacheKey = image.SourcePath;
+        string? cacheKey = bytes is { Length: > 0 }
+            ? "sha256:" + System.Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes))
+            : path;
         if (cacheKey is not null && imageCache.TryGetValue(cacheKey, out int cached))
         {
             return cached;
         }
 
-        EmbeddableImage? decoded = RasterImage.Load(image.SourcePath, image.SourceBytes);
+        EmbeddableImage? decoded = RasterImage.Load(path, bytes);
         if (decoded is null)
         {
             return null;
@@ -554,50 +574,174 @@ public sealed class NativePdfRenderer
 
     private static void EmitVector(StringBuilder sb, VectorPath path, double pageHeightPt)
     {
-        if (path.Segments.Count == 0 || (path.FillColor is null && path.StrokeColor is null))
+        if (path.Clips.Count == 0)
         {
+            EmitPath(sb, path, pageHeightPt);
             return;
         }
 
-        bool any = false;
-        foreach (PathSegment seg in path.Segments)
+        sb.Append("q\n");
+        EmitClips(sb, path.Clips, pageHeightPt);
+        EmitPath(sb, path, pageHeightPt);
+        sb.Append("Q\n");
+    }
+
+    /// <summary>Intersects the clip with each outline; the caller has saved the graphics state.</summary>
+    private static void EmitClips(StringBuilder sb, IReadOnlyList<ClipPath> clips, double pageHeightPt)
+    {
+        foreach (ClipPath clip in clips)
         {
-            switch (seg.Verb)
+            if (!EmitSegments(sb, clip.Segments, pageHeightPt))
             {
-                case PathVerb.MoveTo:
-                    sb.Append(F(seg.X0 / MptPerPoint)).Append(' ').Append(Y(seg.Y0, pageHeightPt)).Append(" m\n");
+                // An empty outline clips everything away.
+                sb.Append("0 0 0 0 re\n");
+            }
+
+            sb.Append(clip.EvenOdd ? "W* n\n" : "W n\n");
+        }
+    }
+
+    /// <summary>
+    /// Paints a vector image: its items in document order, positioned from the image's corner. Runs of
+    /// items under the same clips share one saved graphics state.
+    /// </summary>
+    private void EmitGraphic(StringBuilder sb, ImageRun image, VectorGraphic graphic, double pageHeightPt,
+        FontResources fonts, Dictionary<string, int> fontsOnPage, PdfFile doc,
+        Dictionary<string, int> imageCache, Dictionary<string, int> xobjectsOnPage, IObjectEncryptor enc)
+    {
+        sb.Append("q 1 0 0 1 ").Append(F(image.XMpt / MptPerPoint)).Append(' ')
+            .Append(F(-image.YMpt / MptPerPoint)).Append(" cm\n");
+
+        IReadOnlyList<ClipPath> clips = [];
+        foreach (GraphicItem item in graphic.Items)
+        {
+            if (!ReferenceEquals(item.Clips, clips) && (item.Clips.Count > 0 || clips.Count > 0))
+            {
+                if (clips.Count > 0)
+                {
+                    sb.Append("Q\n");
+                }
+
+                if (item.Clips.Count > 0)
+                {
+                    sb.Append("q\n");
+                    EmitClips(sb, item.Clips, pageHeightPt);
+                }
+
+                clips = item.Clips;
+            }
+
+            switch (item)
+            {
+                case GraphicPath path:
+                    EmitPath(sb, path.Path, pageHeightPt);
                     break;
-                case PathVerb.LineTo:
-                    sb.Append(F(seg.X0 / MptPerPoint)).Append(' ').Append(Y(seg.Y0, pageHeightPt)).Append(" l\n");
-                    any = true;
+
+                case GraphicText text:
+                    EmitText(sb, text.Run, pageHeightPt, fonts, fontsOnPage);
                     break;
-                case PathVerb.CubicTo:
-                    sb.Append(F(seg.X0 / MptPerPoint)).Append(' ').Append(Y(seg.Y0, pageHeightPt)).Append(' ')
-                        .Append(F(seg.X1 / MptPerPoint)).Append(' ').Append(Y(seg.Y1, pageHeightPt)).Append(' ')
-                        .Append(F(seg.X2 / MptPerPoint)).Append(' ').Append(Y(seg.Y2, pageHeightPt)).Append(" c\n");
-                    any = true;
-                    break;
-                case PathVerb.QuadTo:
-                    // Promote quadratic to cubic about the previous point is non-trivial without the
-                    // current point here; approximate the control as both cubic controls.
-                    sb.Append(F(seg.X0 / MptPerPoint)).Append(' ').Append(Y(seg.Y0, pageHeightPt)).Append(' ')
-                        .Append(F(seg.X0 / MptPerPoint)).Append(' ').Append(Y(seg.Y0, pageHeightPt)).Append(' ')
-                        .Append(F(seg.X1 / MptPerPoint)).Append(' ').Append(Y(seg.Y1, pageHeightPt)).Append(" c\n");
-                    any = true;
-                    break;
-                case PathVerb.Close:
-                    sb.Append("h\n");
+
+                case GraphicImage picture
+                    when ResolveImageObject(null, picture.Bytes, doc, imageCache, enc) is int num:
+                    // PDF images fill the unit square from the bottom-left corner up.
+                    string key = "Im" + num;
+                    xobjectsOnPage[key] = num;
+                    sb.Append("q ").Append(F(picture.A / MptPerPoint)).Append(' ')
+                        .Append(F(-picture.B / MptPerPoint)).Append(' ')
+                        .Append(F(-picture.C / MptPerPoint)).Append(' ')
+                        .Append(F(picture.D / MptPerPoint)).Append(' ')
+                        .Append(F((picture.E + picture.C) / MptPerPoint)).Append(' ')
+                        .Append(Y(picture.F + picture.D, pageHeightPt))
+                        .Append(" cm /").Append(key).Append(" Do Q\n");
                     break;
             }
         }
 
-        if (!any)
+        if (clips.Count > 0)
+        {
+            sb.Append("Q\n");
+        }
+
+        sb.Append("Q\n");
+    }
+
+    /// <summary>Appends path construction operators; <c>false</c> when nothing is drawable (nothing is appended).</summary>
+    private static bool EmitSegments(StringBuilder sb, IReadOnlyList<PathSegment> segments, double pageHeightPt)
+    {
+        if (!segments.Any(s => s.Verb is PathVerb.LineTo or PathVerb.QuadTo or PathVerb.CubicTo))
+        {
+            return false;
+        }
+
+        void Point(double x, double y) =>
+            sb.Append(F(x / MptPerPoint)).Append(' ').Append(Y(y, pageHeightPt)).Append(' ');
+
+        // The current point, which promoting a quadratic to a cubic needs.
+        double curX = 0, curY = 0, startX = 0, startY = 0;
+        foreach (PathSegment seg in segments)
+        {
+            switch (seg.Verb)
+            {
+                case PathVerb.MoveTo:
+                    Point(seg.X0, seg.Y0);
+                    sb.Append("m\n");
+                    (curX, curY) = (startX, startY) = (seg.X0, seg.Y0);
+                    break;
+                case PathVerb.LineTo:
+                    Point(seg.X0, seg.Y0);
+                    sb.Append("l\n");
+                    (curX, curY) = (seg.X0, seg.Y0);
+                    break;
+                case PathVerb.CubicTo:
+                    Point(seg.X0, seg.Y0);
+                    Point(seg.X1, seg.Y1);
+                    Point(seg.X2, seg.Y2);
+                    sb.Append("c\n");
+                    (curX, curY) = (seg.X2, seg.Y2);
+                    break;
+                case PathVerb.QuadTo:
+                    Point(curX + 2.0 / 3.0 * (seg.X0 - curX), curY + 2.0 / 3.0 * (seg.Y0 - curY));
+                    Point(seg.X1 + 2.0 / 3.0 * (seg.X0 - seg.X1), seg.Y1 + 2.0 / 3.0 * (seg.Y0 - seg.Y1));
+                    Point(seg.X1, seg.Y1);
+                    sb.Append("c\n");
+                    (curX, curY) = (seg.X1, seg.Y1);
+                    break;
+                case PathVerb.Close:
+                    sb.Append("h\n");
+                    (curX, curY) = (startX, startY);
+                    break;
+            }
+        }
+
+        return true;
+    }
+
+    private static void EmitPath(StringBuilder sb, VectorPath path, double pageHeightPt)
+    {
+        // Partial opacity is not modelled here (it paints solid), but the fully transparent must not show.
+        bool fill = path.FillColor is { Alpha: > 0 };
+        bool stroke = path.StrokeColor is { Alpha: > 0 } && path.StrokeWidthMpt > 0;
+        if (!fill && !stroke)
         {
             return;
         }
 
-        bool fill = path.FillColor is not null;
-        bool stroke = path.StrokeColor is not null && path.StrokeWidthMpt > 0;
+        // Line styles persist in the graphics state, so a path that sets one gets a state of its own.
+        bool styled = stroke && (path.DashesMpt.Count > 0 || path.Cap != SvgLineCap.Butt
+            || path.Join != SvgLineJoin.Miter || path.MiterLimit != 10);
+        if (styled)
+        {
+            sb.Append("q\n");
+            if (path.DashesMpt.Count > 0)
+            {
+                sb.Append('[').AppendJoin(' ', path.DashesMpt.Select(d => F(d / MptPerPoint))).Append("] ")
+                    .Append(F(path.DashOffsetMpt / MptPerPoint)).Append(" d\n");
+            }
+
+            sb.Append((int)path.Cap).Append(" J ").Append((int)path.Join).Append(" j ")
+                .Append(F(path.MiterLimit)).Append(" M\n");
+        }
+
         if (fill)
         {
             SetFill(sb, path.FillColor!);
@@ -609,7 +753,17 @@ public sealed class NativePdfRenderer
             sb.Append(F(Math.Max(0.1, path.StrokeWidthMpt / MptPerPoint))).Append(" w\n");
         }
 
-        sb.Append(fill && stroke ? "B\n" : fill ? "f\n" : "S\n");
+        if (EmitSegments(sb, path.Segments, pageHeightPt))
+        {
+            sb.Append(fill && stroke ? path.EvenOdd ? "B*\n" : "B\n"
+                : fill ? path.EvenOdd ? "f*\n" : "f\n"
+                : "S\n");
+        }
+
+        if (styled)
+        {
+            sb.Append("Q\n");
+        }
     }
 
     private void EmitText(StringBuilder sb, TextRun run, double pageHeightPt, FontResources fonts,
@@ -634,7 +788,17 @@ public sealed class NativePdfRenderer
             sb.Append(F(run.LetterSpacingMpt / MptPerPoint)).Append(" Tc\n");
         }
 
-        sb.Append(F(x)).Append(' ').Append(F(y)).Append(" Td\n");
+        if (run.Transform == GlyphTransform.Identity)
+        {
+            sb.Append(F(x)).Append(' ').Append(F(y)).Append(" Td\n");
+        }
+        else
+        {
+            // The run's transform is y-down and the text matrix y-up, which negates the mixed terms.
+            GlyphTransform t = run.Transform;
+            sb.Append(F(t.A)).Append(' ').Append(F(-t.B)).Append(' ').Append(F(-t.C)).Append(' ').Append(F(t.D))
+                .Append(' ').Append(F(x)).Append(' ').Append(F(y)).Append(" Tm\n");
+        }
 
         // An embedded Identity-H font is addressed by 2-byte glyph ids; a standard-14 font by WinAnsi
         // single-byte codes.
