@@ -2,9 +2,9 @@
 
 A modern, cross-platform **C# port of [Apache FOP](https://xmlgraphics.apache.org/fop/)**
 (Formatting Objects Processor): read an [XSL-FO](https://www.w3.org/TR/xsl/) document and
-render it to **PDF**, **plain text**, **Markdown** or **HTML**. It targets **.NET 10**, runs
+render it to **PDF**, **plain text**, **Markdown** or **HTML**. It targets **.NET 11**, runs
 anywhere .NET runs (Windows, Linux, macOS), and replaces FOP's Java AWT/Java2D/Batik stack
-with .NET libraries ([PdfSharp](https://www.nuget.org/packages/PdfSharp),
+with .NET libraries ([X-Ray.Pdf](https://www.nuget.org/packages/X-Ray.Pdf),
 [SkiaSharp](https://www.nuget.org/packages/SkiaSharp) and
 [LibTiff.Net](https://www.nuget.org/packages/BitMiracle.LibTiff.NET)).
 
@@ -43,11 +43,11 @@ port (you only ever reference `FOP.Sharp`). The bundled assemblies are:
 | `Fop.Fo` | XSL-FO object model (typed FO tree with resolved properties) |
 | `Fop.Core` | Engine core and the image pipeline (SkiaSharp; TIFF through LibTiff.Net) |
 | `Fop.Layout` | Lays the FO tree out into a positioned area tree |
-| `Fop.Render.Pdf.Native` | Native, PdfSharp-free PDF renderer (text/image/font embedding, encryption) |
-| `Fop.Render.Pdf` | PdfSharp-based PDF renderer and the high-level `FopProcessor` facade |
+| `Fop.Render.Pdf.Native` | Native PDF renderer built on `Fop.Pdf` (text/image/font embedding, encryption) |
+| `Fop.Render.Pdf` | PDF renderer built on X-Ray.Pdf, and the high-level `FopProcessor` facade |
 | `Fop.Render.Text` | Plain-text / Markdown / HTML back-ends |
 
-Its third-party NuGet dependencies (`PdfSharp`, `SkiaSharp`,
+Its third-party NuGet dependencies (`X-Ray.Pdf`, `SkiaSharp`,
 `SkiaSharp.NativeAssets.Linux.NoDependencies` and `BitMiracle.LibTiff.NET`) are declared on the package and restored automatically.
 
 ## Installation
@@ -90,7 +90,10 @@ processor.RegisterFontsDirectory("./fonts");
 processor.ConvertFile("input.fo", "output.pdf");
 ```
 
-Use the native, PdfSharp-free renderer (supports font subsetting and encryption):
+Fonts are embedded as subsets. A character the font has no glyph for is drawn as the font's box for
+missing characters. A font whose licence bits forbid embedding is refused with an error that names it.
+
+Use the native renderer, which writes the PDF itself and supports encryption:
 
 ```csharp
 byte[] pdf = processor.ConvertNative(File.ReadAllText("input.fo"));
@@ -159,7 +162,7 @@ dotnet build Fop.slnx
 dotnet test  Fop.slnx
 ```
 
-Requires the **.NET 10 SDK** (pinned in [`dotnet/global.json`](./dotnet/global.json)).
+Requires the **.NET 11 SDK** (pinned in [`dotnet/global.json`](./dotnet/global.json)).
 
 To produce the NuGet packages locally:
 
@@ -182,3 +185,11 @@ Knuth–Plass line breaking, embedded SVG, bookmarks and more). See
 
 Licensed under the [Apache License, Version 2.0](./LICENSE), the same license as upstream
 Apache FOP.
+
+Other parts keep their own licences:
+
+- The Liberation fonts embedded in `Fop.Render.Pdf` are under the SIL Open Font License 1.1; see
+  [their README](./dotnet/src/Fop.Render.Pdf/Fonts/README.md).
+- X-Ray.Pdf is under the MIT license, with parts under BSD-3-Clause, Apache-2.0, OFL-1.1 and the IJG
+  licence. SkiaSharp is under the MIT license and LibTiff.Net under BSD-3-Clause. `FOP.Sharp` depends on
+  these packages; the `FOP.Sharp.Cli` tool contains them.
