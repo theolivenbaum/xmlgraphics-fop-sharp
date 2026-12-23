@@ -188,7 +188,7 @@ public static class Program
         w.WriteLine("  -md <file>        Markdown output");
         w.WriteLine("  -html <file>      HTML output");
         w.WriteLine("  -fontdir <dir>    register all TTF/OTF fonts in <dir> (repeatable, PDF only)");
-        w.WriteLine("  -native           use the native (PdfSharp-free) PDF renderer");
+        w.WriteLine("  -native           use the native PDF renderer");
         w.WriteLine("  -version          print the version and exit");
         w.WriteLine("  -help             print this help and exit");
     }

@@ -15,7 +15,6 @@
 
 using Fop.Layout;
 using Fop.Render.Pdf.Native;
-using PdfSharp.Fonts;
 
 namespace Fop.Render.Pdf;
 
@@ -23,14 +22,11 @@ namespace Fop.Render.Pdf;
 /// An <see cref="INativeFontProvider"/> backed by the shared <see cref="FopFontResolver"/>: it resolves
 /// a <see cref="FontKey"/> to a face (a registered custom font, else the embedded Liberation fallback)
 /// and returns that face's raw font-program bytes for the native renderer to embed. This is the bridge
-/// that lets the PdfSharp-free native renderer embed the same faces the PdfSharp path uses.
+/// that lets the native renderer embed the same faces the default renderer uses.
 /// </summary>
 public sealed class ResolverFontProvider(FopFontResolver resolver) : INativeFontProvider
 {
     /// <inheritdoc/>
     public byte[]? GetFontProgram(FontKey font)
-    {
-        FontResolverInfo? info = resolver.ResolveTypeface(font.Family, font.IsBold, font.IsItalic);
-        return info is null ? null : resolver.GetFont(info.FaceName);
-    }
+        => resolver.GetFont(resolver.ResolveFaceName(font.Family, font.IsBold, font.IsItalic));
 }

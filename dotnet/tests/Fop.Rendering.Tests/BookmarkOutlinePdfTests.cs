@@ -18,8 +18,8 @@ using System.Text;
 
 using Fop.Render.Pdf;
 
-using PdfSharp.Pdf;
-using PdfSharp.Pdf.IO;
+using XRay.Pdf;
+using XRay.Pdf.Objects;
 
 using Xunit;
 
@@ -74,17 +74,21 @@ public sealed class BookmarkOutlinePdfTests
         var processor = new FopProcessor();
         byte[] pdf = processor.Convert(BookmarkFo);
 
-        using var stream = new MemoryStream(pdf);
-        using PdfDocument document = PdfReader.Open(stream, PdfDocumentOpenMode.Import);
+        using PdfDocument document = new PdfEngine().Open(pdf);
 
         // Two top-level bookmarks (Introduction, Chapter One); Chapter One nests one child.
-        int topLevel = document.Outlines.Count;
-        Assert.Equal(2, topLevel);
-        int nested = document.Outlines[1].Outlines.Count;
-        Assert.Equal(1, nested);
-        Assert.Equal("Introduction", document.Outlines[0].Title);
-        Assert.Equal("Chapter One", document.Outlines[1].Title);
-        Assert.Equal("Section 1.1", document.Outlines[1].Outlines[0].Title);
+        IReadOnlyList<PdfOutlineItem> items = document.Outline!.Items;
+        Assert.Equal(2, items.Count);
+        PdfOutlineItem nested = Assert.Single(items[1].Children);
+        Assert.Equal("Introduction", items[0].Title);
+        Assert.Equal("Chapter One", items[1].Title);
+        Assert.Equal("Section 1.1", nested.Title);
+
+        // Each goes to the page of its target, and starting-state="hide" keeps the second one closed.
+        Assert.Equal([0, 1, 1], new[] { items[0], items[1], nested }
+            .Select(item => Assert.IsType<PdfExplicitDestination>(item.Destination).PageIndex!.Value));
+        Assert.False(items[1].IsOpen);
+        Assert.Equal(PdfPageMode.UseOutlines, document.PageMode);
     }
 
     [Fact]
@@ -108,10 +112,10 @@ public sealed class BookmarkOutlinePdfTests
         var processor = new FopProcessor();
         byte[] pdf = processor.Convert(noBookmarks);
 
-        // No outline is emitted: the produced PDF is valid and carries no document outline. (Reopening
-        // the doc and reading Outlines would throw in PdfSharp when the catalog has no /Outlines entry,
-        // so we assert on the produced bytes instead: a valid PDF with no outline dictionary.)
-        Assert.Equal("%PDF-", Encoding.ASCII.GetString(pdf, 0, 5));
-        Assert.DoesNotContain("/Outlines", Encoding.Latin1.GetString(pdf));
+        // No outline is emitted: the produced PDF is valid and carries no document outline.
+        using PdfDocument document = new PdfEngine().Open(pdf);
+        Assert.Single(document.Pages);
+        Assert.Null(document.Outline);
+        Assert.False(document.Catalog.ContainsKey(new CosName("Outlines")));
     }
 }

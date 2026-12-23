@@ -20,16 +20,16 @@ using System.Text.RegularExpressions;
 
 using Fop.Render.Pdf;
 
-using PdfSharp.Pdf.IO;
+using XRay.Pdf;
 
 using Xunit;
 
 namespace Fop.Rendering.Tests;
 
 /// <summary>
-/// Tests that the native (PdfSharp-free) renderer paints transformed groups (rotated
+/// Tests that the native renderer paints transformed groups (rotated
 /// <c>fo:block-container</c>s) under a content-stream CTM and surfaces their links as page annotations,
-/// matching the PdfSharp renderer.
+/// matching the default renderer.
 /// </summary>
 public class NativeGroupRenderingTests
 {
@@ -69,10 +69,9 @@ public class NativeGroupRenderingTests
     public void RotatedGroupLinkBecomesAPageAnnotation()
     {
         byte[] pdf = new FopProcessor().ConvertNative(RotatedLinkFo);
-        using var stream = new MemoryStream(pdf);
-        using var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Import);
+        using PdfDocument doc = new PdfEngine().Open(pdf);
 
-        Assert.Equal(1, doc.PageCount);
+        Assert.Single(doc.Pages);
         Assert.True(doc.Pages[0].Annotations.Count >= 1,
             "Expected a link annotation mapped from the rotated container.");
     }

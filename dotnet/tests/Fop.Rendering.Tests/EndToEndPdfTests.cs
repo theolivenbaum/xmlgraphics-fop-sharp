@@ -32,7 +32,7 @@ public class EndToEndPdfTests
           <fo:page-sequence master-reference="A4">
             <fo:flow flow-name="xsl-region-body">
               <fo:block font-size="24pt" font-weight="bold" space-after="12pt" color="#1a3c7b">FOP for .NET</fo:block>
-              <fo:block space-after="6pt" text-align="justify">This PDF was produced by the C# port of Apache FOP: the FO document was parsed into a formatting-object tree, laid out into an area tree, and rendered with PdfSharp.</fo:block>
+              <fo:block space-after="6pt" text-align="justify">This PDF was produced by the C# port of Apache FOP: the FO document was parsed into a formatting-object tree, laid out into an area tree, and rendered with X-Ray.Pdf.</fo:block>
               <fo:block font-style="italic">A second paragraph, in italics, demonstrating inherited font properties and inline styling.</fo:block>
             </fo:flow>
           </fo:page-sequence>

@@ -17,15 +17,17 @@ using System.IO;
 using System.Text;
 using Fop.Render.Pdf;
 using Fop.Render.Pdf.Native;
-using PdfSharp.Pdf.IO;
-using PdfSharp.Pdf.Security;
+using XRay.Pdf;
+using XRay.Pdf.Security;
+using PdfEncryptionOptions = Fop.Render.Pdf.Native.PdfEncryptionOptions;
+using StandardSecurityHandler = Fop.Render.Pdf.Native.StandardSecurityHandler;
 using Xunit;
 
 namespace Fop.Rendering.Tests;
 
 /// <summary>
 /// Tests for the standard (RC4-128) PDF encryption in the native renderer. Correctness of the key /
-/// owner / user computation is checked by re-opening the encrypted file with PdfSharp's reader, which
+/// owner / user computation is checked by re-opening the encrypted file with X-Ray.Pdf's reader, which
 /// independently runs the standard security handler.
 /// </summary>
 public class NativeEncryptionTests
@@ -63,14 +65,14 @@ public class NativeEncryptionTests
     }
 
     [Fact]
-    public void EmptyUserPasswordOpensInPdfSharp()
+    public void EmptyUserPasswordOpens()
     {
-        // PdfSharp independently runs the standard security handler; opening with no password proves the
+        // X-Ray.Pdf independently runs the standard security handler; opening with no password proves the
         // O/U entries and key were computed correctly.
         byte[] pdf = Encrypted(new PdfEncryptionOptions());
-        using var input = new MemoryStream(pdf);
-        using var doc = PdfReader.Open(input, PdfDocumentOpenMode.Import);
-        Assert.Equal(1, doc.PageCount);
+        using PdfDocument doc = new PdfEngine().Open(pdf);
+        Assert.Single(doc.Pages);
+        Assert.Contains("Secret text.", doc.Pages[0].ExtractText().Text);
     }
 
     [Fact]
@@ -79,24 +81,22 @@ public class NativeEncryptionTests
         byte[] pdf = Encrypted(new PdfEncryptionOptions(OwnerPassword: "owner", UserPassword: "open-sesame"));
 
         // The correct user password opens it.
-        using (var ok = new MemoryStream(pdf))
-        using (var doc = PdfReader.Open(ok, "open-sesame", PdfDocumentOpenMode.Import))
+        using (PdfDocument doc = new PdfEngine().Open(pdf, new PdfPassword("open-sesame")))
         {
-            Assert.Equal(1, doc.PageCount);
+            Assert.Single(doc.Pages);
         }
 
-        // A wrong password is rejected.
-        using var bad = new MemoryStream(pdf);
-        Assert.ThrowsAny<System.Exception>(() => PdfReader.Open(bad, "wrong", PdfDocumentOpenMode.Import));
+        // A wrong password is rejected, and so is none.
+        Assert.Throws<PdfPasswordException>(() => new PdfEngine().Open(pdf, new PdfPassword("wrong")));
+        Assert.Throws<PdfPasswordException>(() => new PdfEngine().Open(pdf));
     }
 
     [Fact]
     public void PermissionsAreCarriedThrough()
     {
         byte[] pdf = Encrypted(new PdfEncryptionOptions(UserPassword: "", AllowPrinting: false));
-        using var input = new MemoryStream(pdf);
-        using var doc = PdfReader.Open(input, PdfDocumentOpenMode.Import);
-        Assert.False(doc.SecuritySettings.PermitPrint);
+        using PdfDocument doc = new PdfEngine().Open(pdf);
+        Assert.Equal(PdfPermissions.None, doc.Permissions & PdfPermissions.Print);
     }
 
     [Fact]

@@ -21,13 +21,16 @@ using Fop.Layout;
 using Fop.Render.Pdf;
 using Fop.Render.Pdf.Native;
 using SkiaSharp;
+using XRay.Pdf;
+using XRay.Pdf.Images;
+using XRay.Pdf.Objects;
 using Xunit;
 
 namespace Fop.Rendering.Tests;
 
 /// <summary>
 /// Tests TIFF support: LibTiff decoding in <c>Fop.Imaging</c>, CCITT Group 4 passthrough in the native
-/// renderer, and the PNG fallback that lets the PdfSharp renderer draw formats PdfSharp cannot read.
+/// renderer, and the same formats through the default renderer.
 /// The fixtures are 24x16 images written by Pillow from the same patterns the tests compute.
 /// </summary>
 public class TiffImageTests
@@ -86,15 +89,16 @@ public class TiffImageTests
     private static string RenderNative(byte[] imageBytes)
     {
         using var output = new MemoryStream();
-        new NativePdfRenderer(new PdfSharpFontMeasurer()).Render(Tree(imageBytes), output);
+        new NativePdfRenderer(new FontMeasurer()).Render(Tree(imageBytes), output);
         return Encoding.Latin1.GetString(output.ToArray());
     }
 
-    private static string RenderPdfSharp(byte[] imageBytes)
+    private static PdfImage RenderDefault(byte[] imageBytes)
     {
         using var output = new MemoryStream();
-        new PdfRenderer(new PdfSharpFontMeasurer()).Render(Tree(imageBytes), output);
-        return Encoding.Latin1.GetString(output.ToArray());
+        new PdfRenderer(new FontMeasurer()).Render(Tree(imageBytes), output);
+        PdfDocument document = new PdfEngine().Open(output.ToArray());
+        return Assert.Single(document.Pages[0].ExtractImages()).Image;
     }
 
     private static AreaTree Tree(byte[] imageBytes)
@@ -217,26 +221,33 @@ public class TiffImageTests
     }
 
     [Fact]
-    public void PdfSharpRendererDrawsBilevelTiff() => Assert.Contains("/Subtype/Image", RenderPdfSharp(Bytes(G4MinIsBlack)));
+    public void DefaultRendererKeepsAGroup4Tiff()
+    {
+        PdfImage image = RenderDefault(Bytes(G4MinIsBlack));
+        Assert.Equal((W, H, 1), (image.Width, image.Height, image.BitsPerComponent));
+        Assert.Equal(new CosName("CCITTFaxDecode"), image.Dictionary[new CosName("Filter")]);
+    }
 
     [Fact]
-    public void PdfSharpRendererDrawsTiffWithAlpha() => Assert.Contains("/SMask", RenderPdfSharp(Bytes(RgbaLzw)));
+    public void DefaultRendererDrawsTiffWithAlpha()
+        => Assert.True(RenderDefault(Bytes(RgbaLzw)).Dictionary.ContainsKey(new CosName("SMask")));
 
     [Theory]
     [InlineData(SKEncodedImageFormat.Webp)]
     [InlineData(SKEncodedImageFormat.Png)]
-    public void PdfSharpRendererDrawsFormatsThroughThePngFallback(SKEncodedImageFormat format)
+    public void DefaultRendererDrawsOtherFormats(SKEncodedImageFormat format)
     {
         using var bitmap = new SKBitmap(new SKImageInfo(W, H, SKColorType.Rgba8888, SKAlphaType.Unpremul));
         bitmap.Erase(new SKColor(10, 20, 30));
         using SKData data = bitmap.Encode(format, 90);
-        Assert.Contains("/Subtype/Image", RenderPdfSharp(data.ToArray()));
+        PdfImage image = RenderDefault(data.ToArray());
+        Assert.Equal((W, H), (image.Width, image.Height));
     }
 
     [Fact]
-    public void PdfSharpLayoutKeepsTheTiffResolution()
+    public void LayoutKeepsTheTiffResolution()
     {
-        ImageIntrinsics size = new PdfSharpImageResolver().Resolve(null, Bytes(G4At300Dpi))!.Value;
+        ImageIntrinsics size = new ImageSizeResolver().Resolve(null, Bytes(G4At300Dpi))!.Value;
         Assert.Equal(W * 72.0 / 300 * 1000, size.WidthMpt, 0);
         Assert.Equal(H * 72.0 / 300 * 1000, size.HeightMpt, 0);
     }

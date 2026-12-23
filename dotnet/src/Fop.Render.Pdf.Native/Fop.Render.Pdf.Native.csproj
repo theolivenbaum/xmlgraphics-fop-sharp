@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <RootNamespace>Fop.Render.Pdf.Native</RootNamespace>
-    <Description>A native PDF renderer for the area tree, built on the Fop.Pdf object model (no PdfSharp). Emits pages, text (Base-14 standard fonts), vector graphics, rules, links and bookmarks.</Description>
+    <Description>A native PDF renderer for the area tree, built on the Fop.Pdf object model (no PDF library). Emits pages, text (embedded subset fonts, or the standard ones), vector graphics, rules, links and bookmarks.</Description>
   </PropertyGroup>
 
   <ItemGroup>

@@ -20,10 +20,10 @@ using Xunit;
 
 namespace Fop.Rendering.Tests;
 
-/// <summary>Tests for <see cref="PdfSharpImageResolver"/> reading intrinsic raster-image sizes.</summary>
-public class PdfSharpImageResolverTests
+/// <summary>Tests for <see cref="ImageSizeResolver"/> reading intrinsic raster-image sizes.</summary>
+public class ImageSizeResolverTests
 {
-    // A 4x2 px RGB PNG with no resolution chunk. PdfSharp assumes 96 dpi for such an image, so the
+    // A 4x2 px RGB PNG with no resolution chunk. Such an image counts as 96 dpi, so the
     // intrinsic size is 4px*72/96 = 3pt wide and 2px*72/96 = 1.5pt tall.
     private const string Png4x2Base64 =
         "iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEElEQVR4nGP4z8AARwzIHABvqgf5gNwAKAAAAABJRU5ErkJggg==";
@@ -32,7 +32,7 @@ public class PdfSharpImageResolverTests
     public void ReadsIntrinsicSizeFromBytes()
     {
         byte[] png = Convert.FromBase64String(Png4x2Base64);
-        ImageIntrinsics? size = new PdfSharpImageResolver().Resolve(path: null, png);
+        ImageIntrinsics? size = new ImageSizeResolver().Resolve(path: null, png);
         Assert.NotNull(size);
         // 96 dpi assumed: 4px -> 3pt (3000mpt), 2px -> 1.5pt (1500mpt). The 2:1 aspect is preserved.
         Assert.Equal(3_000, size!.Value.WidthMpt, 0);
@@ -43,12 +43,12 @@ public class PdfSharpImageResolverTests
     [Fact]
     public void MissingFileResolvesToNull()
     {
-        Assert.Null(new PdfSharpImageResolver().Resolve("/no/such/file.png", bytes: null));
+        Assert.Null(new ImageSizeResolver().Resolve("/no/such/file.png", bytes: null));
     }
 
     [Fact]
     public void GarbageBytesResolveToNull()
     {
-        Assert.Null(new PdfSharpImageResolver().Resolve(path: null, new byte[] { 1, 2, 3, 4 }));
+        Assert.Null(new ImageSizeResolver().Resolve(path: null, new byte[] { 1, 2, 3, 4 }));
     }
 }

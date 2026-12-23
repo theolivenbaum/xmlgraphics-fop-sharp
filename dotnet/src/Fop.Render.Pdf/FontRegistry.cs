@@ -22,18 +22,15 @@ namespace Fop.Render.Pdf;
 /// <summary>
 /// A registry of caller-supplied TTF/OTF fonts, keyed by normalized family name + (bold, italic)
 /// style. It is consulted (before the built-in Liberation fallback) by <see cref="FopFontResolver"/>
-/// for embedding and, transitively, by <see cref="PdfSharpFontMeasurer"/> for metrics: because both
+/// for embedding and, transitively, by <see cref="FontMeasurer"/> for metrics: because both
 /// resolve the same family through the same resolver, the measured and embedded faces agree.
 /// <para>
 /// Each registration is assigned a unique, deterministic <em>face name</em> (e.g.
-/// <c>FopFont_dejavuserif_b0_i0</c>). PdfSharp identifies embedded fonts by that face name, so the
-/// registry doubles as the face-name -&gt; bytes store that <see cref="FopFontResolver.GetFont"/>
-/// reads from.
+/// <c>FopFont_dejavuserif_b0_i0</c>), and the registry doubles as the face-name -&gt; bytes store that
+/// <see cref="FopFontResolver.GetFont"/> reads from.
 /// </para>
 /// <para>
-/// The registry is thread-safe. Note the PdfSharp global-resolver caveat documented on
-/// <see cref="FopFontResolver"/>: register fonts <em>before</em> the first <c>XFont</c> for a family
-/// is created, because PdfSharp caches resolved faces process-wide.
+/// The registry is thread-safe. Registering a family and style again replaces its font.
 /// </para>
 /// </summary>
 public sealed class FontRegistry
@@ -42,6 +39,8 @@ public sealed class FontRegistry
 
     private readonly ConcurrentDictionary<FaceKey, RegisteredFace> facesByKey = new();
     private readonly ConcurrentDictionary<string, RegisteredFace> facesByName = new(StringComparer.Ordinal);
+
+    private int version;
 
     /// <summary>The (normalized family, bold, italic) key under which a face is registered.</summary>
     private readonly record struct FaceKey(string Family, bool Bold, bool Italic);
@@ -53,6 +52,9 @@ public sealed class FontRegistry
 
     /// <summary>The face names of all registered fonts (mainly for diagnostics/testing).</summary>
     public IReadOnlyCollection<string> RegisteredFaceNames => facesByName.Keys.ToArray();
+
+    /// <summary>Changes with every registration, so a cache of resolved faces knows when it is out of date.</summary>
+    internal int Version => Volatile.Read(ref version);
 
     /// <summary>Registers a font from its in-memory bytes under the given family + style.</summary>
     /// <returns>The unique face name assigned to this registration.</returns>
@@ -74,6 +76,7 @@ public sealed class FontRegistry
 
         facesByKey[key] = face;
         facesByName[faceName] = face;
+        Interlocked.Increment(ref version);
         return faceName;
     }
 
@@ -180,7 +183,7 @@ public sealed class FontRegistry
 
     private static string MakeFaceName(string normalizedFamily, bool bold, bool italic)
     {
-        // Keep only characters that are safe inside a PdfSharp face name; the (bold, italic) suffix
+        // Keep only characters that are safe in a face name; the (bold, italic) suffix
         // makes the name unique per style of the same family.
         var sb = new StringBuilder(FacePrefix);
         foreach (char c in normalizedFamily)

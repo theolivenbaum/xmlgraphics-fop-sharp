@@ -26,7 +26,7 @@ namespace Fop.Render.Pdf.Native;
 
 /// <summary>
 /// Renders a laid-out <see cref="AreaTree"/> to a PDF document by writing the file directly on the
-/// <c>Fop.Pdf</c> object model -- no PdfSharp. Text is drawn either with a subsetted, embedded
+/// <c>Fop.Pdf</c> object model, without a PDF library. Text is drawn either with a subsetted, embedded
 /// Type0/CIDFontType2 (Identity-H) face supplied by the font provider, or with a metric-compatible
 /// standard-14 fallback (WinAnsi-encoded); vector graphics as path operators, rules/backgrounds as
 /// filled rectangles, raster images as embedded XObjects (DCTDecode for JPEG, FlateDecode RGB plus an
@@ -36,7 +36,7 @@ namespace Fop.Render.Pdf.Native;
 /// RC4-encrypted.
 /// <para>
 /// An <see cref="IFontMeasurer"/> is used only to position text decorations (descender/cap-height);
-/// glyph positions come straight from the area tree. The renderer itself has no PdfSharp dependency.
+/// glyph positions come straight from the area tree.
 /// </para>
 /// </summary>
 public sealed class NativePdfRenderer
@@ -268,7 +268,7 @@ public sealed class NativePdfRenderer
         double pageHeightPt = page.HeightMpt / MptPerPoint;
         var sb = new StringBuilder();
 
-        // Paint order matches the PdfSharp renderer: rects, background images, images, vectors, then text.
+        // Paint order matches the default renderer: rects, background images, images, vectors, then text.
         foreach (RectFill rect in page.RectFills)
         {
             EmitRect(sb, rect, pageHeightPt);
@@ -308,7 +308,7 @@ public sealed class NativePdfRenderer
     /// coordinates (top-left origin, y-down, millipoints) onto the page: translate to the group origin
     /// then rotate clockwise by the group's angle. The group's primitives are emitted with a zero
     /// flip-height, which makes the usual page y-flip cancel against the CTM, so the six matrix terms
-    /// reduce to <c>cos, -sin, sin, cos, tx, (pageH - ty)</c> (points). Mirrors the PdfSharp renderer's
+    /// reduce to <c>cos, -sin, sin, cos, tx, (pageH - ty)</c> (points). Mirrors the default renderer's
     /// translate-then-rotate transform group.
     /// </summary>
     private void EmitGroup(StringBuilder sb, AreaGroup group, double pageHeightPt, FontResources fonts,

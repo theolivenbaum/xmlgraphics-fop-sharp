@@ -20,7 +20,7 @@ using Fop.Fo;
 using Fop.Layout;
 using Fop.Render.Pdf;
 using Fop.Render.Pdf.Native;
-using PdfSharp.Pdf.IO;
+using XRay.Pdf;
 using Xunit;
 
 namespace Fop.Rendering.Tests;
@@ -33,7 +33,7 @@ public class NativeFontSubsetTests
 {
     private static byte[] LiberationBytes()
     {
-        _ = new PdfSharpFontMeasurer();
+        _ = new FontMeasurer();
         byte[]? bytes = new ResolverFontProvider(FopFontResolver.Shared)
             .GetFontProgram(new FontKey("Helvetica", 12_000, 400, FontStyle.Normal));
         Assert.NotNull(bytes);
@@ -89,9 +89,8 @@ public class NativeFontSubsetTests
         Assert.Matches("/BaseFont /[A-Z]{6}\\+", text); // subset tag present
         Assert.True(pdf.Length < 60_000, $"subsetted single-glyph PDF unexpectedly large: {pdf.Length}");
 
-        using var input = new MemoryStream(pdf);
-        using var doc = PdfReader.Open(input, PdfDocumentOpenMode.Import);
-        Assert.Equal(1, doc.PageCount);
+        using PdfDocument doc = new PdfEngine().Open(pdf);
+        Assert.Single(doc.Pages);
     }
 
     [Fact]

@@ -15,7 +15,7 @@
       * The IncludeReferencedAssembliesInPackage target below collects every
         transitively-referenced project assembly (and its XML docs) and adds
         them to lib/<tfm> in the package.
-      * The third-party libraries the components rely on (PdfSharp, SkiaSharp)
+      * The third-party libraries the components rely on (X-Ray.Pdf, SkiaSharp)
         are declared here as normal PackageReferences so they flow through as
         real NuGet dependencies of the Fop package.
   -->
@@ -25,11 +25,8 @@
     <IsPackable>true</IsPackable>
     <PackageId>FOP.Sharp</PackageId>
     <Title>Apache FOP for .NET</Title>
-    <Description>A modern, cross-platform C# port of Apache FOP (Formatting Objects Processor): read an XSL-FO document and render it to PDF, plain text, Markdown or HTML. This single package bundles the whole engine (FO tree, layout, area tree, PdfSharp and native PDF renderers, text renderers, fonts, SVG and hyphenation). Use the FopProcessor facade (FO in, PDF out).</Description>
+    <Description>A modern, cross-platform C# port of Apache FOP (Formatting Objects Processor): read an XSL-FO document and render it to PDF, plain text, Markdown or HTML. This single package bundles the whole engine (FO tree, layout, area tree, two PDF renderers, text renderers, fonts, SVG and hyphenation). Use the FopProcessor facade (FO in, PDF out).</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-
-    <!-- PdfSharp currently only ships a prerelease; depending on it is intentional. -->
-    <NoWarn>$(NoWarn);NU5104</NoWarn>
 
     <!--
       Embed every referenced component assembly in this package's build output
@@ -63,10 +60,10 @@
       declared directly so they become real NuGet dependencies of the Fop
       package (the PrivateAssets="all" project references above would otherwise
       suppress them). Keep the versions in sync with the component projects:
-        PdfSharp                       -> Fop.Render.Pdf
+        X-Ray.Pdf                      -> Fop.Render.Pdf
         SkiaSharp (+ Linux natives), BitMiracle.LibTiff.NET -> Fop.Core
     -->
-    <PackageReference Include="PdfSharp" Version="7.0.0-preview-1" />
+    <PackageReference Include="X-Ray.Pdf" Version="26.12.9842" />
     <PackageReference Include="BitMiracle.LibTiff.NET" Version="2.4.660" />
     <PackageReference Include="SkiaSharp" Version="4.157.0" />
     <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="4.157.0" />

@@ -15,54 +15,30 @@
 
 using System.Collections.Concurrent;
 using System.Reflection;
-using PdfSharp.Fonts;
 
 namespace Fop.Render.Pdf;
 
 /// <summary>
-/// A PdfSharp <see cref="IFontResolver"/> backed by the embedded Liberation fonts (metric-compatible
-/// with Arial / Times New Roman / Courier New). PdfSharp 6+ ships no core fonts, so a resolver that
-/// supplies real font data is mandatory; this one keeps the renderer self-contained and portable.
+/// The embedded Liberation fonts (metric-compatible with Arial / Times New Roman / Courier New), which
+/// keep the renderer self-contained and portable: they stand in for every family no custom font is
+/// registered for.
 /// <para>Families are mapped: serif/Times -&gt; LiberationSerif, monospace/Courier -&gt; LiberationMono,
-/// everything else -&gt; LiberationSans (sans-serif). Applications can register their own resolver
-/// via <see cref="GlobalFontSettings.FontResolver"/> instead.</para>
+/// everything else -&gt; LiberationSans (sans-serif).</para>
 /// </summary>
-public sealed class LiberationFontResolver : IFontResolver
+public sealed class LiberationFontResolver
 {
-    private static readonly LiberationFontResolver Shared = new();
-    private static readonly Lock InstallLock = new();
-    private static bool installed;
-
     private readonly ConcurrentDictionary<string, byte[]> fontData = new(StringComparer.Ordinal);
 
-    /// <summary>Ensures this resolver is installed as the global PdfSharp font resolver (idempotent).</summary>
-    public static void EnsureInstalled()
+    private LiberationFontResolver()
     {
-        if (installed)
-        {
-            return;
-        }
-
-        lock (InstallLock)
-        {
-            if (!installed)
-            {
-                GlobalFontSettings.FontResolver = Shared;
-                installed = true;
-            }
-        }
     }
 
-    /// <summary>The shared instance, reusable by other resolvers (e.g. <see cref="FopFontResolver"/>).</summary>
-    public static LiberationFontResolver Instance => Shared;
+    /// <summary>The shared instance.</summary>
+    public static LiberationFontResolver Instance { get; } = new();
 
-    /// <inheritdoc/>
-    public byte[]? GetFont(string faceName)
-        => fontData.GetOrAdd(faceName, LoadEmbeddedFont);
-
-    /// <inheritdoc/>
-    public FontResolverInfo? ResolveTypeface(string familyName, bool isBold, bool isItalic)
-        => new(MapToLiberationFace(familyName, isBold, isItalic));
+    /// <summary>The font program of an embedded face, by the name <see cref="MapToLiberationFace"/> returns.</summary>
+    /// <exception cref="InvalidOperationException">There is no such face.</exception>
+    public byte[] GetFont(string faceName) => fontData.GetOrAdd(faceName, LoadEmbeddedFont);
 
     /// <summary>
     /// Maps a requested family + style to the embedded Liberation face name (e.g.

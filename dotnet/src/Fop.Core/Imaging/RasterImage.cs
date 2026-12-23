@@ -129,7 +129,7 @@ public static class RasterImage
     }
 
     /// <summary>The bytes, or the file's content; <c>null</c> when neither is there or the file cannot be read.</summary>
-    internal static byte[]? Read(string? path, byte[]? bytes)
+    public static byte[]? Read(string? path, byte[]? bytes)
     {
         if (bytes is { Length: > 0 })
         {

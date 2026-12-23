@@ -21,7 +21,7 @@ using System.Text.RegularExpressions;
 using Fop.Layout;
 using Fop.Render.Pdf;
 using Fop.Render.Pdf.Native;
-using PdfSharp.Pdf.IO;
+using XRay.Pdf;
 using Xunit;
 
 namespace Fop.Rendering.Tests;
@@ -46,7 +46,7 @@ public class NativeImageEmbeddingTests
         tree.AddPage(page);
 
         using var output = new MemoryStream();
-        new NativePdfRenderer(new PdfSharpFontMeasurer()).Render(tree, output);
+        new NativePdfRenderer(new FontMeasurer()).Render(tree, output);
         return output.ToArray();
     }
 
@@ -128,12 +128,11 @@ public class NativeImageEmbeddingTests
     }
 
     [Fact]
-    public void EmbeddedImagePdfReopensInPdfSharp()
+    public void EmbeddedImagePdfReopens()
     {
         byte[] pdf = RenderImage(Convert.FromBase64String(Rgba2x2));
-        using var input = new MemoryStream(pdf);
-        using var doc = PdfReader.Open(input, PdfDocumentOpenMode.Import);
-        Assert.Equal(1, doc.PageCount);
+        using PdfDocument doc = new PdfEngine().Open(pdf);
+        Assert.Single(doc.Pages);
     }
 
     [Fact]

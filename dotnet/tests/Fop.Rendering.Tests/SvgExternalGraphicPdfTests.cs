@@ -18,6 +18,7 @@ using System.Text;
 using Fop.Fo;
 using Fop.Layout;
 using Fop.Render.Pdf;
+using XRay.Pdf;
 using Xunit;
 
 namespace Fop.Rendering.Tests;
@@ -108,10 +109,9 @@ public class SvgExternalGraphicPdfTests
     }
 
     [Fact]
-    public void PdfSharpRendererDrawsTheSvg()
+    public void DefaultRendererDrawsTheSvg()
     {
-        byte[] pdf = Processor().Convert(Fo());
-        Assert.Equal("%PDF-", Encoding.ASCII.GetString(pdf, 0, 5));
-        Assert.Contains("/Subtype/Image", Encoding.Latin1.GetString(pdf).Replace("/Subtype /Image", "/Subtype/Image"));
+        using PdfDocument document = new PdfEngine().Open(Processor().Convert(Fo()));
+        Assert.NotEmpty(document.Pages[0].ExtractImages());
     }
 }
