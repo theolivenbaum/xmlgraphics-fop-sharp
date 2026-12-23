@@ -1,4 +1,4 @@
-# Port TODO — Apache FOP → C# / .NET 10
+# Port TODO — Apache FOP → C# / .NET 11
 
 Status legend: `[x]` done · `[~]` in progress · `[ ]` not started.
 
@@ -11,7 +11,7 @@ package, as a rough size signal.
 ## Phase 0 — Foundation & scaffolding  `[x]`
 
 - [x] Analyse the Java codebase (modules, package map, dependency stack, LOC).
-- [x] Create `dotnet/` solution: `global.json` (.NET 10), `Directory.Build.props`, `Fop.slnx`.
+- [x] Create `dotnet/` solution: `global.json` (.NET 11), `Directory.Build.props`, `Fop.slnx`.
 - [x] Establish projects: `Fop.Util`, `Fop.Events`, `Fop.Core`, test projects.
 - [x] Wire modern libraries: SkiaSharp (images; SixLabors.ImageSharp / .Drawing / Fonts were replaced).
 - [x] Author `CLAUDE.md` (conventions + library mapping) and this `TODO.md`.
@@ -61,8 +61,8 @@ package, as a rough size signal.
 - [ ] TrueType/OpenType/Type1 loading & metrics via **SkiaSharp** / **HarfBuzzSharp** (replacing FOP's own parsers
       where practical; port the parsers where embedding needs raw tables).
 - [x] Custom-font registration in `Fop.Render.Pdf` (register TTF/OTF by family/style or scan a
-      directory with OpenType name-table detection; PdfSharp embeds them; Liberation fallback).
-- [ ] Font subsetting hooks for the PDF/PS/AFP renderers (PdfSharp embeds full faces today).
+      directory with OpenType name-table detection; X-Ray.Pdf embeds them; Liberation fallback).
+- [~] Font subsetting: both PDF renderers embed subsets; hooks for PS/AFP are open.
 - [ ] `FontEventListener` wiring (currently stubbed in `Typeface`/`FontInfo`).
 - [ ] `Fop.ComplexScripts` (bidi + shaping; `IPositionable`/`ISubstitutable` stand-ins exist) — large;
       can be deferred behind a feature flag.
@@ -105,7 +105,7 @@ package, as a rough size signal.
 - [x] **`background-image`** — `background-image`/`background-repeat`/`background-position-horizontal`/
       `-vertical` (and the `background-position`/`background` shorthands) resolve into a `BackgroundImage`
       on `BoxProperties`. The layout engine emits a `BackgroundImageArea` over the box's **padding
-      rectangle**; both PDF renderers (PdfSharp + native) load the image, clip to the padding rect and
+      rectangle**; both PDF renderers load the image, clip to the padding rect and
       **tile** it per the repeat mode, offsetting a non-tiling axis by the resolved position
       (percentages against the free space). Shared tiling arithmetic in `BackgroundTiling`; mirrors
       FOP's `AbstractPathOrientedRenderer.drawBackground`.
@@ -127,7 +127,7 @@ package, as a rough size signal.
       two-pass layout (unknown ref-ids → "?").
 - [x] **Knuth–Plass total-fit** line breaking (box/glue/penalty + active-node DP) as the default.
 - [x] **`fo:block-container`** — absolute/fixed/auto positioning + `reference-orientation` rotation
-      (transform group in the area tree, PdfSharp transforms in the renderer).
+      (transform group in the area tree, a transform in the renderer).
 - [x] **PDF bookmarks** (`fo:bookmark-tree` → document outline).
 - [x] **ids inside buffered contexts** (table cells, list items, footnote bodies) are recorded against
       the page their buffer is placed on, so `fo:page-number-citation` to such content resolves
@@ -140,8 +140,8 @@ package, as a rough size signal.
       group-local link corners mapped through the group's translate-then-clockwise-rotate transform
       (PDF link rectangles cannot themselves rotate).
 - [x] **native renderer paints transformed groups**: rotated `fo:block-container`s now render in the
-      PdfSharp-free native renderer too, under a content-stream CTM (translate-then-clockwise-rotate),
-      with their links mapped to page-space annotations -- closing the gap with the PdfSharp path.
+      native renderer too, under a content-stream CTM (translate-then-clockwise-rotate),
+      with their links mapped to page-space annotations -- closing the gap with the default path.
 - [x] **intra-row table splitting**: a table row taller than a whole content region splits across pages
       at text-line boundaries instead of overflowing. Each slice paints its cell/row box (top border on
       the first slice, bottom on the last, side borders/background on every slice) and the header repeats
@@ -172,11 +172,12 @@ Independent back-ends; port in priority order. Each can be its own project (`Fop
 
 - [ ] `Fop.Render` shared: `Renderer`, `IFDocumentHandler` (intermediate format), painter abstractions.
 - [~] **PDF** — two tracks:
-      - `Fop.Render.Pdf` renders the area tree to PDF via **PdfSharp** today (text, fonts, colour,
-        rects) and exposes the `FopProcessor` facade — a working FO→PDF path.
+      - `Fop.Render.Pdf` renders the area tree to PDF via **X-Ray.Pdf** (text, subset fonts, colour,
+        opacity, images, vectors, links, outline) and exposes the `FopProcessor` facade. Open: a bookmark
+        with an external destination goes to the first page instead of opening the URI; tagged PDF.
       - `Fop.Pdf` is a from-scratch port of FOP's low-level PDF object model (PDFObject/Name/Number/
         String/Array/Dictionary/Reference/Null + serialization).
-      - **`Fop.Render.Pdf.Native`** is a native, PdfSharp-free renderer built on that model: it writes
+      - **`Fop.Render.Pdf.Native`** is a native renderer built on that model: it writes
         the file structure (objects/xref/trailer) directly and emits pages, text, vector graphics,
         rules/backgrounds, link annotations and the document outline. It **embeds raster images**
         (`Fop.Imaging.RasterImage`: JPEG pass-through as DCTDecode, other formats decoded to FlateDecode
@@ -186,7 +187,7 @@ Independent back-ends; port in priority order. Each can be its own project (`Fop
         rebuilds `glyf`/`loca` keeping glyph ids so subsetting stays valid (a sample drops ~630 KB →
         ~80 KB). Content streams are **FlateDecode-compressed**, and the document can be **encrypted**
         (standard RC4-128 handler with owner/user passwords + permission flags via `PdfEncryptionOptions`).
-        Exposed via `FopProcessor.ConvertNative` and the CLI `-native` flag; PdfSharp's reader
+        Exposed via `FopProcessor.ConvertNative` and the CLI `-native` flag; X-Ray.Pdf's reader
         re-opens the output. Remaining: AES encryption,
         object/xref streams, tagged/accessible PDF.
 - [ ] Bitmap/Java2D → **SkiaSharp** raster renderer (`Fop.Render.Bitmap`).
@@ -195,11 +196,11 @@ Independent back-ends; port in priority order. Each can be its own project (`Fop
       images model) rather than the positioned area tree. Wired into the CLI via the output extension
       or the `-txt`/`-md`/`-html` flags.
 - [ ] PostScript, AFP, PCL, RTF, intermediate XML — subsequent.
-- [ ] Image loading pipeline (`Fop.Imaging`) — built on SkiaSharp, TIFF on LibTiff.Net (single-strip CCITT G4 passed through as `CCITTFaxDecode`); `ImageDimensions` started. The PdfSharp renderer draws what PdfSharp cannot read through a lossless PNG (`PngTranscoder`).
+- [ ] Image loading pipeline (`Fop.Imaging`) — built on SkiaSharp, TIFF on LibTiff.Net (single-strip CCITT G4 passed through as `CCITTFaxDecode`); `ImageDimensions` started. `PngTranscoder` turns any of them into a lossless PNG for a consumer that reads only a few formats.
 - [x] **SVG** (`fo:instream-foreign-object`, and `fo:external-graphic` when the source is an SVG or .svgz) — `Fop.Svg` parses a static SVG subset (basic shapes,
       `path` with arc→Bezier, `g`/`transform`, presentation attrs + `style`, simple `text`) into
       renderer-neutral vector primitives; `Fop.Layout` scales them onto the object's content box as
-      area-tree `VectorPath`s/`TextRun`s and the PdfSharp renderer paints them (`Fop.Render.Pdf`
+      area-tree `VectorPath`s/`TextRun`s and the PDF renderers paint them (`Fop.Render.Pdf`
       replacing Batik). An external SVG travels on its `ImageRun` as a `VectorGraphic`, painted in document
       order. Clips, pattern fills (repeated as shapes, up to a limit), dashes, embedded `data:` images and
       `textLength` are modelled; a gradient paints the mean colour of its stops. Not modelled: filters,
@@ -209,7 +210,7 @@ Independent back-ends; port in priority order. Each can be its own project (`Fop
       underline `baseline + descender/2`, overline `baseline - 1.1*capHeight`, line-through
       `baseline - 0.45*capHeight`) with per-line colours taken from the FO that declares the
       decoration (mirroring `CommonTextDecoration`); and **letter-spacing** (per-glyph tracking between
-      glyphs, `(n-1)` gaps per word, drawn glyph-by-glyph). SVG embedding honours `preserveAspectRatio`
+      glyphs, `(n-1)` gaps per word, written as PDF character spacing). SVG embedding honours `preserveAspectRatio`
       (default `xMidYMid meet`).
 
 ## Phase 7 — Front-end & integration  `[~]`
@@ -230,6 +231,6 @@ Independent back-ends; port in priority order. Each can be its own project (`Fop
       for end-to-end equivalence once a renderer works.
 - [ ] CI workflow: `dotnet build` + `dotnet test` on the `dotnet/` solution.
 - [x] Decide SVG story: a dedicated, dependency-light SVG parser (`Fop.Svg`) flattens a static SVG
-      subset to vector primitives painted by the existing PdfSharp renderer (no Batik, no
+      subset to vector primitives painted by the PDF renderers (no Batik, no
       ImageSharp.Drawing dependency). Richer SVG (gradients, filters, `<use>`) is future work.
 - [ ] Replace `commons-logging` call sites with `Microsoft.Extensions.Logging`.

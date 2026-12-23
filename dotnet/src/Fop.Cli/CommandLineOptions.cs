@@ -61,7 +61,7 @@ internal sealed class CommandLineOptions
 
     private readonly List<string> fontDirectories = new();
 
-    /// <summary>Whether to render with the native (PdfSharp-free) PDF renderer.</summary>
+    /// <summary>Whether to render with the native PDF renderer.</summary>
     public bool Native { get; private set; }
 
     /// <summary>Whether <c>-version</c> was requested.</summary>

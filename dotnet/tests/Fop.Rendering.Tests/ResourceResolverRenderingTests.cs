@@ -18,6 +18,8 @@ using System.IO;
 using System.Text;
 using Fop.Layout;
 using Fop.Render.Pdf;
+using XRay.Pdf;
+using XRay.Pdf.Images;
 using Xunit;
 
 namespace Fop.Rendering.Tests;
@@ -131,18 +133,18 @@ public class ResourceResolverRenderingTests
     }
 
     [Fact]
-    public void ThePdfSharpPathEmbedsAResolvedImageToo()
+    public void TheDefaultPathEmbedsAResolvedImageToo()
     {
         byte[] png = Convert.FromBase64String(Rgb2x2);
 
         byte[] pdf = WithStore(png).Convert(Document("icn:GA-01"));
 
-        Assert.Equal("%PDF", Encoding.ASCII.GetString(pdf[..4]));
+        using PdfDocument document = new PdfEngine().Open(pdf);
+        ExtractedImage image = Assert.Single(document.Pages[0].ExtractImages());
+        Assert.Equal((2, 2), (image.Image.Width, image.Image.Height));
 
-        // PdfSharp writes its own object structure, so assert on size against the same document
-        // with nothing resolved rather than on its spelling of an image dictionary.
-        byte[] empty = new FopProcessor().Convert(Document("icn:GA-01"));
-        Assert.True(pdf.Length > empty.Length,
-            $"expected the embedded image to cost bytes: {pdf.Length} vs {empty.Length}");
+        // With nothing resolved there is no image.
+        using PdfDocument empty = new PdfEngine().Open(new FopProcessor().Convert(Document("icn:GA-01")));
+        Assert.Empty(empty.Pages[0].ExtractImages());
     }
 }

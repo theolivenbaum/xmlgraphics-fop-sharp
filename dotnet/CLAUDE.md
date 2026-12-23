@@ -1,4 +1,4 @@
-# Apache FOP — C# / .NET 10 Port
+# Apache FOP — C# / .NET 11 Port
 
 This directory hosts a modern, idiomatic C# port of [Apache FOP](https://xmlgraphics.apache.org/fop/)
 (Formatting Objects Processor): an engine that reads an XSL-FO document and renders it to PDF,
@@ -34,8 +34,8 @@ slice must follow.
 ```
 dotnet/
   Fop.slnx                  # solution (new XML format)
-  global.json               # pins the .NET 10 SDK
-  Directory.Build.props     # shared settings: net10.0, nullable, implicit usings, doc gen
+  global.json               # pins the .NET 11 SDK
+  Directory.Build.props     # shared settings: net11.0, nullable, implicit usings, doc gen
   src/
     Fop.Util/               # dependency-free utilities  (port of fop-util + org.apache.fop.util)
     Fop.Events/             # event broadcasting          (port of fop-events)
@@ -55,7 +55,7 @@ dotnet build Fop.slnx
 dotnet test  Fop.slnx
 ```
 
-Requires the .NET 10 SDK (see `global.json`).
+Requires the .NET 11 SDK (see `global.json`).
 
 ---
 
@@ -101,8 +101,8 @@ that stack with modern, cross-platform, managed libraries:
 |----------------------------------------------|---------------------------------------------------|
 | `java.awt.image`, `javax.imageio`            | **SkiaSharp** (`SKCodec` decode/identify) and **LibTiff.Net** for TIFF (`Fop.Imaging.TiffImage`); resolution read from the file headers (`Fop.Imaging.ImageResolution`) |
 | `java.awt.geom`, 2D drawing                  | **SkiaSharp** (when a raster renderer is ported)  |
-| `java.awt.Font`, font metrics/TrueType/OpenType | PdfSharp today; **SkiaSharp** + **HarfBuzzSharp** if a port needs shaping or metrics beyond it |
-| PDF output writer (`org.apache.fop.render.pdf`) | **PdfSharp** (in `Fop.Render.Pdf`; layout/metrics via its `XGraphics`) |
+| `java.awt.Font`, font metrics/TrueType/OpenType | `Fop.Render.Pdf.FontFace` reads the tables (`cmap`, `hmtx`, `OS/2`); **HarfBuzzSharp** if a port needs shaping |
+| PDF output writer (`org.apache.fop.render.pdf`) | **X-Ray.Pdf** (in `Fop.Render.Pdf`), and our own writer in `Fop.Render.Pdf.Native` |
 | `java.util.logging` / commons-logging        | `Microsoft.Extensions.Logging` abstractions       |
 | `javax.xml.transform` / SAX / DOM            | `System.Xml` (`XmlReader`, `XDocument`, `XslCompiledTransform`) |
 | `java.lang.reflect.Proxy` (dynamic proxies)  | `System.Reflection.DispatchProxy`                 |
@@ -157,16 +157,28 @@ that stack with modern, cross-platform, managed libraries:
   bytes it returns travel in the area tree's `SourceBytes` rather than as a path. `data:` URIs are
   decoded here too (via `Fop.Util.DataURIResolver`). Resolution is cached per `LayOut` call, since
   layout runs twice and an image may repeat on every page.
-- **`Fop.Render.Pdf`** — renders the area tree to PDF via **PdfSharp**, with an embedded-Liberation
-  `IFontResolver`, a PdfSharp-backed `IFontMeasurer`, and the high-level `FopProcessor` facade
-  (FO in → PDF out).
+- **`Fop.Render.Pdf`** — renders the area tree to PDF via **X-Ray.Pdf** (managed code, net11.0 only,
+  which is why the port targets net11.0), and holds the high-level `FopProcessor` facade (FO in → PDF
+  out). `PdfRenderer` walks the tree; `PageSurface` is the one drawing path, in millipoints from the top
+  left. `FopFontResolver` finds a face (registered fonts, then the embedded Liberation ones),
+  `FontFace` reads its metrics and `FontMeasurer` hands them to layout, for both PDF renderers.
+  Rules worth keeping:
+  - **Widths are the font's own**, unrounded, without kerning; a character without a glyph is as wide as
+    glyph 0. X-Ray.Pdf writes the same widths, so a line ends where layout put it.
+  - **X-Ray.Pdf refuses a character without a glyph**, so `PageSurface` draws the font's glyph 0 as an
+    outline and keeps the character in the text through `/ActualText`. It also finds glyphs through a
+    Unicode character map only, so `FontFace` relabels the map of a symbol font in the copy it embeds.
+  - **A font whose `fsType` forbids embedding is refused**, by X-Ray.Pdf and by design.
+  - `ImageSizeResolver` sizes images from their headers (72 dpi for a JPEG without a density, 96 for the
+    rest). `DocumentImages` embeds PNG and JPEG as they are, a CCITT Group 4 TIFF too, and the rest
+    decoded by `Fop.Imaging`.
 - **`Fop.Svg`** — a dependency-light SVG parser (replacing Batik) that flattens a static SVG subset
   (basic shapes, `path` with arc→Bezier conversion, `g`/`transform`, presentation attributes + the
   `style` attribute for fill/stroke/opacity, simple `text`) into renderer-neutral vector primitives.
   Clips, `pattern` fills, dashes, embedded images and `textLength` are covered; see TODO.md for what is not.
   `Fop.Layout` scales these onto an `fo:instream-foreign-object`'s content box as area-tree
   `VectorPath`s/`TextRun`s. An SVG `fo:external-graphic` becomes an `ImageRun` with a `VectorGraphic`.
-- **`Fop.Render.Pdf.Native`** — a native, **PdfSharp-free** PDF renderer built on the `Fop.Pdf` object
+- **`Fop.Render.Pdf.Native`** — a native PDF renderer, with no PDF library, built on the `Fop.Pdf` object
   model: it writes the file structure (objects/xref/trailer) directly and emits pages, text, vector
   graphics, rules/backgrounds, link annotations, transformed groups (rotated containers under a
   content-stream CTM) and the document outline. It **embeds raster images**
@@ -223,10 +235,10 @@ A **working end-to-end FO→PDF pipeline** exists for a substantial XSL-FO subse
   FOP itself uses) as the default paragraph breaker;
 - **custom-font registration** — register TTF/OTF fonts by family/style (or scan a directory, with
   OpenType `name`-table family detection) so documents use real embedded fonts, Liberation as the
-  built-in fallback; the measurer and PdfSharp resolver share one registry;
+  built-in fallback; measuring and embedding share one registry;
 - **PDF bookmarks** (`fo:bookmark-tree` → a nested, page-targeted document outline);
 - **`fo:block-container`** — absolute/fixed/auto positioning and `reference-orientation` rotation
-  (90/180/270) via a transform group rendered with PdfSharp transforms; a `fo:basic-link` inside a
+  (90/180/270) via a transform group in the area tree; a `fo:basic-link` inside a
   rotated container becomes a page-space link annotation whose rect is the axis-aligned bounding box
   of its transformed corners;
 - **embedded SVG** (`fo:instream-foreign-object`, or an SVG file as `fo:external-graphic`) — a static SVG subset flattened to vector paths and
@@ -235,9 +247,9 @@ A **working end-to-end FO→PDF pipeline** exists for a substantial XSL-FO subse
   the font descender/cap-height and coloured by the FO that declares the decoration -- matching FOP's
   `renderTextDecoration` (thickness `descender/8`, underline `baseline + descender/2`, overline
   `baseline - 1.1*capHeight`, line-through `baseline - 0.45*capHeight`); and **letter-spacing**
-  (per-glyph tracking between glyphs, `(n-1)` gaps per word, drawn glyph-by-glyph).
+  (per-glyph tracking between glyphs, `(n-1)` gaps per word, written as PDF character spacing).
 
-The solution has 17 library projects and **1,086 passing tests** on .NET 10. See `samples/hello.fo`
+The solution has 17 library projects and **1,179 passing tests** on .NET 11. See `samples/hello.fo`
 (a clickable TOC with leaders, links, a marker header, and page-number citations) and
 `samples/svg-decoration.fo` (embedded SVG, text-decoration and letter-spacing). The `fop` CLI renders
 a document with `fop in.fo out.pdf`.

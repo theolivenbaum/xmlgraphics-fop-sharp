@@ -18,7 +18,8 @@ using System.Text;
 using Fop.Layout;
 using Fop.Render.Pdf;
 
-using PdfSharp.Pdf.IO;
+using XRay.Pdf;
+using XRay.Pdf.Annotations;
 
 using Xunit;
 
@@ -115,9 +116,12 @@ public class BlockContainerPdfTests
 
         // Re-open the rendered PDF: the group-local link must surface as a link annotation on the page
         // (its rect is the axis-aligned bounding box of the rotated link region).
-        using var stream = new MemoryStream(pdf);
-        using var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Import);
-        var page = doc.Pages[0];
-        Assert.True(page.Annotations.Count >= 1, "Expected a link annotation from the rotated container.");
+        using PdfDocument doc = new PdfEngine().Open(pdf);
+        PdfPage page = doc.Pages[0];
+        PdfAnnotation link = Assert.Single(page.Annotations);
+        Assert.Equal("https://example.com/", Assert.IsType<PdfUriAction>(Assert.IsType<PdfLinkAnnotation>(link).Action).Uri);
+
+        // The container is turned a quarter, so its horizontal text makes an upright box.
+        Assert.True(link.Rect.Height > link.Rect.Width);
     }
 }

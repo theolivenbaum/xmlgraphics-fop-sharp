@@ -17,14 +17,14 @@ using System;
 using System.IO;
 using System.Text;
 using Fop.Render.Pdf;
-using PdfSharp.Pdf.IO;
+using XRay.Pdf;
 using Xunit;
 
 namespace Fop.Rendering.Tests;
 
 /// <summary>
-/// End-to-end tests for the native (PdfSharp-free) PDF renderer. Beyond a structural check, each PDF
-/// is re-opened with PdfSharp's reader to confirm an independent parser accepts the file (valid xref,
+/// End-to-end tests for the native PDF renderer. Beyond a structural check, each PDF
+/// is re-opened with X-Ray.Pdf's reader to confirm an independent parser accepts the file (valid xref,
 /// trailer and page tree).
 /// </summary>
 public class NativePdfRendererTests
@@ -65,12 +65,11 @@ public class NativePdfRendererTests
     }
 
     [Fact]
-    public void PdfSharpCanReopenNativeOutput()
+    public void NativeOutputReopens()
     {
         byte[] pdf = new FopProcessor().ConvertNative(OnePage);
-        using var input = new MemoryStream(pdf);
-        using var doc = PdfReader.Open(input, PdfDocumentOpenMode.Import);
-        Assert.Equal(1, doc.PageCount);
+        using PdfDocument doc = new PdfEngine().Open(pdf);
+        Assert.Single(doc.Pages);
     }
 
     [Fact]
@@ -87,9 +86,8 @@ public class NativePdfRendererTests
 
         byte[] pdf = backing.ToArray();
         Assert.Equal("%PDF-", Encoding.ASCII.GetString(pdf, 0, 5));
-        using var reopen = new MemoryStream(pdf);
-        using var doc = PdfReader.Open(reopen, PdfDocumentOpenMode.Import);
-        Assert.Equal(1, doc.PageCount);
+        using PdfDocument doc = new PdfEngine().Open(pdf);
+        Assert.Single(doc.Pages);
     }
 
     [Fact]
@@ -115,9 +113,8 @@ public class NativePdfRendererTests
             """;
 
         byte[] pdf = new FopProcessor().ConvertNative(fo);
-        using var input = new MemoryStream(pdf);
-        using var doc = PdfReader.Open(input, PdfDocumentOpenMode.Import);
-        Assert.True(doc.PageCount > 1, $"expected multiple pages, got {doc.PageCount}");
+        using PdfDocument doc = new PdfEngine().Open(pdf);
+        Assert.True(doc.Pages.Count > 1, $"expected multiple pages, got {doc.Pages.Count}");
     }
 
     /// <summary>A forward-only, non-seekable stream that forwards writes to a backing stream.</summary>

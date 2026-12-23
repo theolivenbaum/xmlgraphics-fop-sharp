@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <RootNamespace>Fop.Render.Pdf</RootNamespace>
-    <Description>Renders a laid-out area tree to PDF using the PdfSharp library, and exposes the high-level Fop facade (FO in, PDF out).</Description>
+    <Description>Renders a laid-out area tree to PDF using the X-Ray.Pdf library, and exposes the high-level Fop facade (FO in, PDF out).</Description>
   </PropertyGroup>
 
   <ItemGroup>
@@ -13,8 +13,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Official PdfSharp, used for PDF output and font embedding. -->
-    <PackageReference Include="PDFsharp" Version="6.2.4" />
+    <!-- The PDF writer: canvas, font embedding and subsetting, images, links and outline. Managed code, net11.0 only. -->
+    <PackageReference Include="X-Ray.Pdf" Version="26.12.9842" />
   </ItemGroup>
 
   <ItemGroup>

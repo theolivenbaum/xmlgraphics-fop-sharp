@@ -134,12 +134,12 @@ public class CustomFontTests
         var processor = new FopProcessor();
         string face = processor.RegisterFont(SerifTtf, FontFamily);
 
-        var measurer = new PdfSharpFontMeasurer();
+        var measurer = new FontMeasurer();
         var key = new FontKey(FontFamily, 12000, 400, global::Fop.Fo.FontStyle.Normal);
 
         // The measurer resolves the same registered face the resolver does (shared registry).
         Assert.Equal(face, measurer.ResolveFaceName(key));
-        Assert.Equal(face, FopFontResolver.Shared.ResolveTypeface(FontFamily, false, false)!.FaceName);
+        Assert.Equal(face, FopFontResolver.Shared.ResolveFaceName(FontFamily, false, false));
 
         // And it can actually measure with that font.
         Assert.True(measurer.MeasureWidthMpt("hello", key) > 0);
@@ -148,7 +148,7 @@ public class CustomFontTests
     [Fact]
     public void UnregisteredFamilyMeasuresViaLiberation()
     {
-        var measurer = new PdfSharpFontMeasurer();
+        var measurer = new FontMeasurer();
         var helvetica = new FontKey("Helvetica", 12000, 400, global::Fop.Fo.FontStyle.Normal);
         var times = new FontKey("Times", 12000, 400, global::Fop.Fo.FontStyle.Normal);
         var courier = new FontKey("Courier", 12000, 400, global::Fop.Fo.FontStyle.Normal);

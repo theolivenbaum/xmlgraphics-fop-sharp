@@ -19,8 +19,7 @@ namespace Fop.Imaging;
 
 /// <summary>
 /// Re-encodes any image the pipeline can decode as a lossless PNG that carries the source's declared
-/// resolution, for a consumer that reads only a few formats (PdfSharp reads PNG, JPEG and BMP, and not
-/// TIFF, GIF or WebP).
+/// resolution, for a consumer that reads only a few formats and not TIFF, GIF or WebP.
 /// </summary>
 public static class PngTranscoder
 {

@@ -19,7 +19,7 @@ using Fop.Fo;
 using Fop.Layout;
 using Fop.Render.Pdf;
 using Fop.Render.Pdf.Native;
-using PdfSharp.Pdf.IO;
+using XRay.Pdf;
 using Xunit;
 
 namespace Fop.Rendering.Tests;
@@ -49,7 +49,7 @@ public class NativeFontEmbeddingTests
     private static byte[] LiberationBytes()
     {
         // Ensure the resolver is installed, then fetch the real font program the renderer would embed.
-        _ = new PdfSharpFontMeasurer();
+        _ = new FontMeasurer();
         var provider = new ResolverFontProvider(FopFontResolver.Shared);
         byte[]? bytes = provider.GetFontProgram(new FontKey("Helvetica", 12_000, 400, FontStyle.Normal));
         Assert.NotNull(bytes);
@@ -113,18 +113,16 @@ public class NativeFontEmbeddingTests
         Assert.Contains("/Subtype /Type0", text);
         Assert.Contains("/ToUnicode", text);
 
-        using var input = new MemoryStream(pdf);
-        using var doc = PdfReader.Open(input, PdfDocumentOpenMode.Import);
-        Assert.Equal(1, doc.PageCount);
+        using PdfDocument doc = new PdfEngine().Open(pdf);
+        Assert.Single(doc.Pages);
     }
 
     [Fact]
-    public void EmbeddedFontPdfReopensInPdfSharp()
+    public void EmbeddedFontPdfReopens()
     {
         byte[] pdf = new FopProcessor().ConvertNative(Doc);
-        using var input = new MemoryStream(pdf);
-        using var doc = PdfReader.Open(input, PdfDocumentOpenMode.Import);
-        Assert.Equal(1, doc.PageCount);
+        using PdfDocument doc = new PdfEngine().Open(pdf);
+        Assert.Single(doc.Pages);
     }
 
     [Fact]
@@ -138,7 +136,7 @@ public class NativeFontEmbeddingTests
         tree.AddPage(page);
 
         using var output = new MemoryStream();
-        new NativePdfRenderer(new PdfSharpFontMeasurer()).Render(tree, output);
+        new NativePdfRenderer(new FontMeasurer()).Render(tree, output);
         string text = Encoding.Latin1.GetString(output.ToArray());
         Assert.Contains("/Subtype /Type1", text);
         Assert.Contains("/BaseFont /Helvetica", text);

@@ -13,27 +13,35 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using System.Text;
 using Fop.Colors;
 using Fop.Layout;
-using Fop.Svg;
-using PdfSharp.Drawing;
-using PdfSharp.Drawing.Layout;
-using PdfSharp.Pdf;
+using XRay.Pdf;
+using XRay.Pdf.Annotations;
+using XRay.Pdf.Graphics;
+using XRay.Pdf.Objects;
 
 namespace Fop.Render.Pdf;
 
 /// <summary>
-/// Renders a laid-out <see cref="AreaTree"/> to a PDF document using PdfSharp.
+/// Renders a laid-out <see cref="AreaTree"/> to a PDF document using X-Ray.Pdf.
 /// </summary>
 public sealed class PdfRenderer
 {
-    private const double MptPerPoint = 1000.0;
-    private const double DefaultDpi = 72.0;
+    private const double MptPerPoint = PageSurface.MptPerPoint;
 
-    private readonly PdfSharpFontMeasurer measurer;
+    private static readonly FopColor PlaceholderFill = FopColor.FromRgb(230, 230, 230);
+    private static readonly FopColor PlaceholderBorder = FopColor.FromRgb(160, 160, 160);
+
+    // X-Ray.Pdf gives every link an empty appearance stream, which nothing needs: a link shows nothing.
+    private static readonly CosName Appearance = new("AP");
+
+    private static readonly Uri PlaceholderUri = new("about:blank");
+
+    private readonly FontMeasurer measurer;
 
     /// <summary>Creates a renderer using the given measurer (which owns the font resolution).</summary>
-    public PdfRenderer(PdfSharpFontMeasurer measurer)
+    public PdfRenderer(FontMeasurer measurer)
     {
         this.measurer = measurer ?? throw new ArgumentNullException(nameof(measurer));
     }
@@ -44,112 +52,109 @@ public sealed class PdfRenderer
         ArgumentNullException.ThrowIfNull(tree);
         ArgumentNullException.ThrowIfNull(output);
 
-        using var document = new PdfDocument();
-        var baseline = new XStringFormat { Alignment = XStringAlignment.Near, LineAlignment = XLineAlignment.BaseLine };
+        using PdfDocument document = new PdfEngine().Create();
+        document.Properties.Producer = "FOP.Sharp";
+        document.Properties.CreationDate = DateTimeOffset.Now;
 
-        // The PdfPage of each area-tree page, by 0-based index, so outline entries can target pages.
-        var pdfPages = new List<PdfPage>(tree.Pages.Count);
-
+        // All pages exist before anything is drawn, so links and bookmarks can point forward.
+        var pages = new List<PdfPage>(tree.Pages.Count);
         foreach (PageArea pageArea in tree.Pages)
         {
-            PdfPage page = document.AddPage();
-            pdfPages.Add(page);
-            page.Width = XUnit.FromPoint(pageArea.WidthMpt / MptPerPoint);
-            page.Height = XUnit.FromPoint(pageArea.HeightMpt / MptPerPoint);
+            pages.Add(document.Pages.Add(
+                new PdfRectangle(0, 0, pageArea.WidthMpt / MptPerPoint, pageArea.HeightMpt / MptPerPoint)));
+        }
 
-            using XGraphics gfx = XGraphics.FromPdfPage(page);
+        if (pages.Count > 0)
+        {
+            // The empty page a new document starts with.
+            document.Pages.RemoveAt(0);
+        }
 
-            DrawRects(gfx, pageArea.RectFills);
+        var images = new DocumentImages(document);
+        var fonts = new DocumentFonts(document, measurer);
+        for (int i = 0; i < pages.Count; i++)
+        {
+            RenderPage(document, tree.Pages[i], pages, i, images, fonts);
+        }
 
-            foreach (BackgroundImageArea background in pageArea.BackgroundImages)
-            {
-                DrawBackgroundImage(gfx, background);
-            }
+        if (tree.Outline.Count > 0 && pages.Count > 0)
+        {
+            PdfOutline outline = document.CreateOutline();
+            AddOutline(document, outline.Add, tree.Outline, pages);
+            document.Catalog[new CosName("PageMode")] = new CosName("UseOutlines");
+        }
 
-            foreach (ImageRun image in pageArea.Images)
-            {
-                DrawImage(gfx, image, baseline);
-            }
+        document.Save(output, new PdfSaveOptions
+        {
+            MaximumVersion = new PdfVersion(1, 7),
+            CrossReferenceLayout = PdfCrossReferenceLayout.StreamWithObjectStreams,
+            RemoveUnreachableObjects = true,
+        });
+    }
 
-            DrawVectors(gfx, pageArea.Vectors);
+    private void RenderPage(PdfDocument document, PageArea pageArea, IReadOnlyList<PdfPage> pages, int index,
+        DocumentImages images, DocumentFonts fonts)
+    {
+        PdfPage page = pages[index];
 
-            DrawRuns(gfx, pageArea.TextRuns, baseline);
+        // Opacity and soft masks blend in RGB, the space of everything FOP paints.
+        page.CreateTransparencyGroup().ColorSpace = PdfDeviceRgbColorSpace.Instance;
 
-            double pageHeightPt = pageArea.HeightMpt / MptPerPoint;
+        double pageHeightPt = pageArea.HeightMpt / MptPerPoint;
+        using (PdfCanvas canvas = page.CreateCanvas())
+        {
+            var surface = new PageSurface(canvas, pageHeightPt, fonts);
+            DrawRects(surface, pageArea.RectFills);
+            DrawBackgroundImages(surface, pageArea.BackgroundImages, images);
+            DrawImages(surface, pageArea.Images, images);
+            DrawVectors(surface, pageArea.Vectors);
+            DrawRuns(surface, pageArea.TextRuns);
 
             // Transformed groups (e.g. rotated block-containers) paint after the page's flat content,
             // each under its own translate+rotate transform applied around the group's local origin.
-            // The page and its height are passed through so group-local links become annotations whose
-            // clickable rect is the axis-aligned bounding box of the transformed link region.
             foreach (AreaGroup group in pageArea.Groups)
             {
-                DrawGroup(gfx, group, baseline, page, pageHeightPt);
-            }
-
-            // Link annotations are emitted after the visible content so the clickable region overlays
-            // the text/rule it wraps. They do not paint anything themselves.
-            foreach (LinkArea link in pageArea.Links)
-            {
-                AddLink(page, link, pageHeightPt);
+                DrawGroup(surface, group, images);
             }
         }
 
-        // Emit the document outline (PDF bookmarks) after the pages exist, so each entry can point at
-        // its target PdfPage. Guarded so we never touch document.Outlines when there is nothing to add:
-        // the getter materializes an /Outlines catalog entry, which we avoid for bookmark-free documents.
-        if (tree.Outline.Count > 0 && pdfPages.Count > 0)
+        // Link annotations are page-space, axis-aligned boxes. Those of a group become the bounding box of
+        // the transformed link region.
+        foreach (LinkArea link in pageArea.Groups.SelectMany(g => g.Links, MapGroupLink).Concat(pageArea.Links))
         {
-            AddOutline(document.Outlines, tree.Outline, pdfPages);
+            AddLink(document, page, link, pageHeightPt, pages);
         }
-
-        document.Save(output);
     }
 
     /// <summary>
-    /// Adds <paramref name="entries"/> to <paramref name="collection"/> (the document's top-level
-    /// outline collection, or a parent entry's child collection) as PdfSharp outline nodes, recursing
-    /// into each entry's children. Each entry targets the <see cref="PdfPage"/> at its
-    /// <see cref="OutlineEntry.TargetPageIndex"/>; an entry whose target is missing falls back to the
-    /// first page so it stays clickable. <see cref="PdfOutline.Outlines"/> holds an entry's children.
+    /// Adds <paramref name="entries"/> under a parent -- <paramref name="add"/> is the <c>Add</c> of the
+    /// document outline or of an item -- and recurses into each entry's children. Each entry targets the
+    /// page at its <see cref="OutlineEntry.TargetPageIndex"/>; an entry whose target is missing falls back
+    /// to the first page so it stays clickable.
     /// </summary>
-    private static void AddOutline(PdfOutlineCollection collection, IReadOnlyList<OutlineEntry> entries,
-        IReadOnlyList<PdfPage> pdfPages)
+    private static void AddOutline(PdfDocument document, Func<string, PdfOutlineItem> add,
+        IReadOnlyList<OutlineEntry> entries, IReadOnlyList<PdfPage> pages)
     {
-        if (entries.Count == 0 || pdfPages.Count == 0)
-        {
-            return;
-        }
-
         foreach (OutlineEntry entry in entries)
         {
-            // Map the 0-based target page index to its PdfPage. PdfSharp outlines are page-targeted and
-            // require a destination page, so we clamp to a valid page and default to the first page when
-            // the entry has no resolved target (e.g. an unresolved ref-id or a URI-only bookmark).
-            // TODO: external-destination bookmarks cannot be expressed as a web link in a PdfSharp
-            // outline node (outlines are page destinations), so a URI-only bookmark navigates to a page
-            // rather than opening the URI.
-            int index = entry.TargetPageIndex is int i && i >= 0 && i < pdfPages.Count ? i : 0;
-            PdfPage destination = pdfPages[index];
-
-            PdfOutline node = collection.Add(entry.Title, destination, entry.Open);
-            AddOutline(node.Outlines, entry.Children, pdfPages);
+            // TODO: a bookmark with an external-destination navigates to the first page rather than opening the URI.
+            int index = entry.TargetPageIndex is int i && i >= 0 && i < pages.Count ? i : 0;
+            PdfOutlineItem item = add(entry.Title);
+            item.Destination = document.CreateDestination(pages[index], PdfDestinationView.Xyz);
+            AddOutline(document, item.Add, entry.Children, pages);
+            item.IsOpen = entry.Open;
         }
     }
 
-    private static void DrawRects(XGraphics gfx, IReadOnlyList<RectFill> rects)
+    private static void DrawRects(PageSurface surface, IReadOnlyList<RectFill> rects)
     {
         foreach (RectFill rect in rects)
         {
-            gfx.DrawRectangle(
-                new XSolidBrush(ToXColor(rect.Color)),
-                rect.XMpt / MptPerPoint,
-                rect.YMpt / MptPerPoint,
-                rect.WidthMpt / MptPerPoint,
-                rect.HeightMpt / MptPerPoint);
+            surface.FillRectangle(rect.XMpt, rect.YMpt, rect.WidthMpt, rect.HeightMpt, rect.Color);
         }
     }
 
-    private void DrawRuns(XGraphics gfx, IReadOnlyList<TextRun> runs, XStringFormat baseline)
+    private void DrawRuns(PageSurface surface, IReadOnlyList<TextRun> runs)
     {
         foreach (TextRun run in runs)
         {
@@ -162,44 +167,20 @@ public sealed class PdfRenderer
             {
                 // Draw the run upright at the origin of a coordinate system that carries its transform.
                 GlyphTransform t = run.Transform;
-                XGraphicsState state = gfx.Save();
-                gfx.MultiplyTransform(
-                    new XMatrix(t.A, t.B, t.C, t.D, run.XMpt / MptPerPoint, run.BaselineYMpt / MptPerPoint));
-                DrawRuns(gfx, [run with { XMpt = 0, BaselineYMpt = 0, Transform = GlyphTransform.Identity }], baseline);
-                gfx.Restore(state);
+                surface.Save();
+                surface.Transform(new Matrix(
+                    t.A, t.B, t.C, t.D, run.XMpt / MptPerPoint, run.BaselineYMpt / MptPerPoint));
+                DrawRuns(surface, [run with { XMpt = 0, BaselineYMpt = 0, Transform = GlyphTransform.Identity }]);
+                surface.Restore();
                 continue;
             }
 
-            XFont font = measurer.GetXFont(run.Font);
-            var brush = new XSolidBrush(ToXColor(run.Color));
-            double y = run.BaselineYMpt / MptPerPoint;
-
-            if (run.LetterSpacingMpt != 0)
-            {
-                // Letter-spacing: draw each glyph at its own x, advancing by the glyph width plus the
-                // tracking between glyphs (no trailing space after the last glyph), matching the layout
-                // engine's MeasuredAdvance and FOP's per-glyph positioning.
-                double x = run.XMpt;
-                for (int i = 0; i < run.Text.Length; i++)
-                {
-                    string s = run.Text[i].ToString();
-                    gfx.DrawString(s, font, brush, x / MptPerPoint, y, baseline);
-                    x += measurer.MeasureWidthMpt(s, run.Font);
-                    if (i < run.Text.Length - 1)
-                    {
-                        x += run.LetterSpacingMpt;
-                    }
-                }
-            }
-            else
-            {
-                gfx.DrawString(run.Text, font, brush, run.XMpt / MptPerPoint, y, baseline);
-            }
+            surface.DrawText(run);
 
             // Text-decoration is painted after the glyphs so a line-through overlays them.
             if (!run.Decoration.IsNone)
             {
-                DrawTextDecoration(gfx, run);
+                DrawTextDecoration(surface, run);
             }
         }
     }
@@ -210,7 +191,7 @@ public sealed class PdfRenderer
     /// <c>baseline + descender/2</c>, the overline at <c>baseline - 1.1*capHeight</c>, the line-through
     /// at <c>baseline - 0.45*capHeight</c>, and each line is <c>descender/8</c> thick.
     /// </summary>
-    private void DrawTextDecoration(XGraphics gfx, TextRun run)
+    private void DrawTextDecoration(PageSurface surface, TextRun run)
     {
         double widthMpt = RunAdvanceMpt(run);
         if (widthMpt <= 0)
@@ -220,14 +201,8 @@ public sealed class PdfRenderer
 
         double descenderMpt = measurer.DescenderMpt(run.Font);
         double capHeightMpt = measurer.CapHeightMpt(run.Font);
-
-        foreach (RectFill line in BuildDecorationLines(
-            run.Decoration, run.XMpt, widthMpt, run.BaselineYMpt, descenderMpt, capHeightMpt))
-        {
-            gfx.DrawRectangle(new XSolidBrush(ToXColor(line.Color)),
-                line.XMpt / MptPerPoint, line.YMpt / MptPerPoint,
-                line.WidthMpt / MptPerPoint, line.HeightMpt / MptPerPoint);
-        }
+        DrawRects(surface, [.. BuildDecorationLines(
+            run.Decoration, run.XMpt, widthMpt, run.BaselineYMpt, descenderMpt, capHeightMpt)]);
     }
 
     /// <summary>The inline advance of a run in millipoints (matching the layout engine's measurement).</summary>
@@ -286,42 +261,20 @@ public sealed class PdfRenderer
         return lines;
     }
 
-    /// <summary>
-    /// Draws the page's vector paths. Each <see cref="VectorPath"/> is rebuilt as an
-    /// <see cref="XGraphicsPath"/> (quadratics promoted to cubics) and filled (nonzero winding) and/or
-    /// stroked. Coordinates are converted from millipoints to points.
-    /// </summary>
-    private static void DrawVectors(XGraphics gfx, IReadOnlyList<VectorPath> vectors)
+    private static void DrawVectors(PageSurface surface, IReadOnlyList<VectorPath> vectors)
     {
         foreach (VectorPath vector in vectors)
         {
             if (vector.Clips.Count == 0)
             {
-                DrawVector(gfx, vector);
+                surface.DrawPath(vector);
                 continue;
             }
 
-            XGraphicsState state = gfx.Save();
-            Clip(gfx, vector.Clips);
-            DrawVector(gfx, vector);
-            gfx.Restore(state);
-        }
-    }
-
-    /// <summary>Intersects the clip with each outline; the caller has saved the graphics state.</summary>
-    private static void Clip(XGraphics gfx, IReadOnlyList<ClipPath> clips)
-    {
-        foreach (ClipPath clip in clips)
-        {
-            if (BuildPath(clip.Segments, clip.EvenOdd) is { } outline)
-            {
-                gfx.IntersectClip(outline);
-            }
-            else
-            {
-                // An empty outline clips everything away.
-                gfx.IntersectClip(new XRect(0, 0, 0, 0));
-            }
+            surface.Save();
+            surface.Clip(vector.Clips);
+            surface.DrawPath(vector);
+            surface.Restore();
         }
     }
 
@@ -329,27 +282,27 @@ public sealed class PdfRenderer
     /// Paints a vector image: its items in document order, positioned from the image's corner. Runs of
     /// items under the same clips share one saved graphics state.
     /// </summary>
-    private void DrawGraphic(XGraphics gfx, ImageRun image, VectorGraphic graphic, XStringFormat baseline)
+    private void DrawGraphic(PageSurface surface, ImageRun image, VectorGraphic graphic, DocumentImages images)
     {
-        XGraphicsState outer = gfx.Save();
-        gfx.TranslateTransform(image.XMpt / MptPerPoint, image.YMpt / MptPerPoint);
+        surface.Save();
+        surface.Transform(Matrix.CreateTranslation(image.XMpt / MptPerPoint, image.YMpt / MptPerPoint));
 
         IReadOnlyList<ClipPath> clips = [];
-        XGraphicsState? clipped = null;
+        bool clipped = false;
         foreach (GraphicItem item in graphic.Items)
         {
             if (!ReferenceEquals(item.Clips, clips) && (item.Clips.Count > 0 || clips.Count > 0))
             {
-                if (clipped is not null)
+                if (clipped)
                 {
-                    gfx.Restore(clipped);
-                    clipped = null;
+                    surface.Restore();
                 }
 
-                if (item.Clips.Count > 0)
+                clipped = item.Clips.Count > 0;
+                if (clipped)
                 {
-                    clipped = gfx.Save();
-                    Clip(gfx, item.Clips);
+                    surface.Save();
+                    surface.Clip(item.Clips);
                 }
 
                 clips = item.Clips;
@@ -358,238 +311,52 @@ public sealed class PdfRenderer
             switch (item)
             {
                 case GraphicPath path:
-                    DrawVector(gfx, path.Path);
+                    surface.DrawPath(path.Path);
                     break;
 
                 case GraphicText text:
-                    DrawRuns(gfx, [text.Run], baseline);
+                    DrawRuns(surface, [text.Run]);
                     break;
 
-                case GraphicImage picture when TryLoadImageSource(null, picture.Bytes) is { } loaded:
-                    using (loaded)
-                    {
-                        XGraphicsState state = gfx.Save();
-                        gfx.MultiplyTransform(new XMatrix(
-                            picture.A / MptPerPoint, picture.B / MptPerPoint,
-                            picture.C / MptPerPoint, picture.D / MptPerPoint,
-                            picture.E / MptPerPoint, picture.F / MptPerPoint));
-                        gfx.DrawImage(loaded, 0, 0, 1, 1);
-                        gfx.Restore(state);
-                    }
-
+                case GraphicImage picture when images.Load(null, picture.Bytes) is { } loaded:
+                    surface.DrawImage(loaded.Image, new Matrix(
+                        picture.A / MptPerPoint, picture.B / MptPerPoint,
+                        picture.C / MptPerPoint, picture.D / MptPerPoint,
+                        picture.E / MptPerPoint, picture.F / MptPerPoint));
                     break;
             }
         }
 
-        if (clipped is not null)
+        if (clipped)
         {
-            gfx.Restore(clipped);
+            surface.Restore();
         }
 
-        gfx.Restore(outer);
-    }
-
-    private static void DrawVector(XGraphics gfx, VectorPath vector)
-    {
-        XBrush? brush = vector.FillColor is { } fill ? new XSolidBrush(ToXColor(fill)) : null;
-        XPen? pen = vector.StrokeColor is { } stroke && vector.StrokeWidthMpt > 0 ? ToPen(vector, stroke) : null;
-
-        if (brush is not null && BuildPath(vector.Segments, vector.EvenOdd) is { } area)
-        {
-            gfx.DrawPath(brush, area);
-        }
-
-        if (pen is null)
-        {
-            return;
-        }
-
-        // PdfSharp joins an open figure to the next one with a line, so each figure is stroked on its own.
-        foreach (IReadOnlyList<PathSegment> figure in Figures(vector.Segments))
-        {
-            if (BuildPath(figure, vector.EvenOdd, closeFigures: false) is { } outline)
-            {
-                gfx.DrawPath(pen, outline);
-            }
-        }
-    }
-
-    /// <summary>Splits a path before every move-to.</summary>
-    private static IEnumerable<IReadOnlyList<PathSegment>> Figures(IReadOnlyList<PathSegment> segments)
-    {
-        var figure = new List<PathSegment>();
-        foreach (PathSegment segment in segments)
-        {
-            if (segment.Verb == PathVerb.MoveTo && figure.Count > 0)
-            {
-                yield return figure;
-                figure = [];
-            }
-
-            figure.Add(segment);
-        }
-
-        if (figure.Count > 0)
-        {
-            yield return figure;
-        }
-    }
-
-    private static XPen ToPen(VectorPath vector, FopColor color)
-    {
-        double width = Math.Max(0.1, vector.StrokeWidthMpt / MptPerPoint);
-        var pen = new XPen(ToXColor(color), width)
-        {
-            LineCap = vector.Cap switch
-            {
-                SvgLineCap.Round => XLineCap.Round,
-                SvgLineCap.Square => XLineCap.Square,
-                _ => XLineCap.Flat,
-            },
-            LineJoin = vector.Join switch
-            {
-                SvgLineJoin.Round => XLineJoin.Round,
-                SvgLineJoin.Bevel => XLineJoin.Bevel,
-                _ => XLineJoin.Miter,
-            },
-            MiterLimit = vector.MiterLimit,
-        };
-        if (vector.DashesMpt.Count > 0)
-        {
-            // PdfSharp counts dashes in pen widths and refuses zero, which is how a dot is written.
-            pen.DashPattern = [.. vector.DashesMpt.Select(d => Math.Max(0.001, d / MptPerPoint / width))];
-            pen.DashOffset = vector.DashOffsetMpt / MptPerPoint / width;
-        }
-
-        return pen;
+        surface.Restore();
     }
 
     /// <summary>
-    /// Builds an <see cref="XGraphicsPath"/> from area-tree path segments, tracking the current point
-    /// to feed PdfSharp's start-point-based segment API and converting quadratic Beziers to cubics.
-    /// Returns <c>null</c> when the path has no drawable segments. Filling and clipping treat every figure
-    /// as closed, and closing it is what keeps PdfSharp from joining it to the next.
+    /// Renders an <see cref="AreaGroup"/> under its affine transform. The transforms are applied as
+    /// translate-then-rotate (so the rotation, clockwise for a positive angle, pivots about the group's
+    /// local origin), the group's primitives are drawn in their local coordinates, then the graphics state
+    /// is restored. The group's links are annotations and not drawn here.
     /// </summary>
-    private static XGraphicsPath? BuildPath(IReadOnlyList<PathSegment> segments, bool evenOdd,
-        bool closeFigures = true)
+    private void DrawGroup(PageSurface surface, AreaGroup group, DocumentImages images)
     {
-        var path = new XGraphicsPath { FillMode = evenOdd ? XFillMode.Alternate : XFillMode.Winding };
-        double curX = 0, curY = 0, startX = 0, startY = 0;
-        bool any = false, open = false;
-
-        foreach (PathSegment seg in segments)
+        surface.Save();
+        surface.Transform(Matrix.CreateTranslation(group.TranslateXMpt / MptPerPoint, group.TranslateYMpt / MptPerPoint));
+        if (group.RotationDegrees != 0)
         {
-            open |= seg.Verb is PathVerb.LineTo or PathVerb.QuadTo or PathVerb.CubicTo;
-            switch (seg.Verb)
-            {
-                case PathVerb.MoveTo:
-                    if (closeFigures && open)
-                    {
-                        path.CloseFigure();
-                    }
-
-                    open = false;
-                    path.StartFigure();
-                    curX = startX = seg.X0 / MptPerPoint;
-                    curY = startY = seg.Y0 / MptPerPoint;
-                    break;
-
-                case PathVerb.LineTo:
-                {
-                    double x = seg.X0 / MptPerPoint, y = seg.Y0 / MptPerPoint;
-                    path.AddLine(curX, curY, x, y);
-                    curX = x; curY = y;
-                    any = true;
-                    break;
-                }
-
-                case PathVerb.CubicTo:
-                {
-                    double c1x = seg.X0 / MptPerPoint, c1y = seg.Y0 / MptPerPoint;
-                    double c2x = seg.X1 / MptPerPoint, c2y = seg.Y1 / MptPerPoint;
-                    double x = seg.X2 / MptPerPoint, y = seg.Y2 / MptPerPoint;
-                    path.AddBezier(curX, curY, c1x, c1y, c2x, c2y, x, y);
-                    curX = x; curY = y;
-                    any = true;
-                    break;
-                }
-
-                case PathVerb.QuadTo:
-                {
-                    double cx = seg.X0 / MptPerPoint, cy = seg.Y0 / MptPerPoint;
-                    double x = seg.X1 / MptPerPoint, y = seg.Y1 / MptPerPoint;
-                    // Promote the quadratic to a cubic about the current point.
-                    double c1x = curX + 2.0 / 3.0 * (cx - curX);
-                    double c1y = curY + 2.0 / 3.0 * (cy - curY);
-                    double c2x = x + 2.0 / 3.0 * (cx - x);
-                    double c2y = y + 2.0 / 3.0 * (cy - y);
-                    path.AddBezier(curX, curY, c1x, c1y, c2x, c2y, x, y);
-                    curX = x; curY = y;
-                    any = true;
-                    break;
-                }
-
-                case PathVerb.Close:
-                    open = false;
-                    path.CloseFigure();
-                    curX = startX; curY = startY;
-                    break;
-            }
+            (double sin, double cos) = Math.SinCos(group.RotationDegrees * Math.PI / 180.0);
+            surface.Transform(new Matrix(cos, sin, -sin, cos, 0, 0));
         }
 
-        return any ? path : null;
-    }
-
-    /// <summary>
-    /// Renders an <see cref="AreaGroup"/> under its affine transform. PdfSharp's <see cref="XGraphics"/>
-    /// (from <c>FromPdfPage</c>) uses a top-left origin with y growing downward -- the same convention as
-    /// our area tree -- so the group's translate (page-space mpt converted to points) maps directly and a
-    /// positive <c>RotateTransform</c> angle rotates clockwise about the current origin. The transforms
-    /// are applied as translate-then-rotate (so the rotation pivots about the group's local origin), the
-    /// group's primitives are drawn in their local coordinates, then the graphics state is restored.
-    /// A link inside a group is emitted as the axis-aligned bounding box of its transformed corners
-    /// (PDF link rectangles cannot themselves rotate), so the clickable region still covers a rotated
-    /// link -- approximately, for a non-right-angle rotation.
-    /// </summary>
-    private void DrawGroup(XGraphics gfx, AreaGroup group, XStringFormat baseline, PdfPage page,
-        double pageHeightPt)
-    {
-        XGraphicsState state = gfx.Save();
-        try
-        {
-            gfx.TranslateTransform(group.TranslateXMpt / MptPerPoint, group.TranslateYMpt / MptPerPoint);
-            if (group.RotationDegrees != 0)
-            {
-                gfx.RotateTransform(group.RotationDegrees);
-            }
-
-            DrawRects(gfx, group.RectFills);
-            foreach (BackgroundImageArea background in group.BackgroundImages)
-            {
-                DrawBackgroundImage(gfx, background);
-            }
-
-            foreach (ImageRun image in group.Images)
-            {
-                DrawImage(gfx, image, baseline);
-            }
-
-            DrawVectors(gfx, group.Vectors);
-
-            DrawRuns(gfx, group.TextRuns, baseline);
-        }
-        finally
-        {
-            gfx.Restore(state);
-        }
-
-        // Link annotations are page-space, axis-aligned boxes, so they are added outside the transform:
-        // each group-local link rect is mapped through the group's translate+rotation and its bounding
-        // box becomes the clickable region.
-        foreach (LinkArea link in group.Links)
-        {
-            AddLink(page, MapGroupLink(group, link), pageHeightPt);
-        }
+        DrawRects(surface, group.RectFills);
+        DrawBackgroundImages(surface, group.BackgroundImages, images);
+        DrawImages(surface, group.Images, images);
+        DrawVectors(surface, group.Vectors);
+        DrawRuns(surface, group.TextRuns);
+        surface.Restore();
     }
 
     /// <summary>
@@ -621,134 +388,74 @@ public sealed class PdfRenderer
         return new LinkArea(minX, minY, maxX - minX, maxY - minY, link.TargetPageIndex, link.Uri);
     }
 
-    private void DrawImage(XGraphics gfx, ImageRun image, XStringFormat baseline)
+    private void DrawImages(PageSurface surface, IReadOnlyList<ImageRun> runs, DocumentImages images)
     {
-        if (image.Graphic is { } graphic)
+        foreach (ImageRun image in runs)
         {
-            DrawGraphic(gfx, image, graphic, baseline);
-            return;
-        }
-
-        double x = image.XMpt / MptPerPoint;
-        double y = image.YMpt / MptPerPoint;
-        double w = image.WidthMpt / MptPerPoint;
-        double h = image.HeightMpt / MptPerPoint;
-
-        XImage? loaded = TryLoadImage(image);
-        if (loaded is not null)
-        {
-            using (loaded)
+            if (image.Graphic is { } graphic)
             {
-                gfx.DrawImage(loaded, x, y, w, h);
+                DrawGraphic(surface, image, graphic, images);
             }
-
-            return;
-        }
-
-        // TODO: PdfSharp image decoding can fail (missing file, unsupported codec, or PdfSharp's
-        // platform image support being unavailable on this OS). As a graceful fallback we paint a
-        // light-grey placeholder box with a thin border so the image's reserved area is still visible.
-        gfx.DrawRectangle(new XSolidBrush(XColor.FromArgb(255, 230, 230, 230)), x, y, w, h);
-        gfx.DrawRectangle(new XPen(XColor.FromArgb(255, 160, 160, 160), 0.5), x, y, w, h);
-    }
-
-    private static XImage? TryLoadImage(ImageRun image)
-    {
-        try
-        {
-            return PdfSharpImages.Load(image.SourcePath, image.SourceBytes);
-        }
-        catch (Exception)
-        {
-            // Fall through to the placeholder. Image loading is best-effort.
-            return null;
+            else if (images.Load(image.SourcePath, image.SourceBytes) is { } loaded)
+            {
+                surface.DrawImage(loaded.Image, image.XMpt, image.YMpt, image.WidthMpt, image.HeightMpt);
+            }
+            else
+            {
+                // The image is missing or cannot be read: a light-grey box with a thin border keeps its
+                // reserved area visible.
+                surface.FillRectangle(image.XMpt, image.YMpt, image.WidthMpt, image.HeightMpt, PlaceholderFill);
+                surface.StrokeRectangle(
+                    image.XMpt, image.YMpt, image.WidthMpt, image.HeightMpt, PlaceholderBorder, widthPt: 0.5);
+            }
         }
     }
 
     /// <summary>
-    /// Paints a tiled <see cref="BackgroundImageArea"/>: the image is loaded, its intrinsic size derived
-    /// from its pixel dimensions and resolution, and it is tiled across the padding rectangle (clipped to
-    /// it) according to the repeat mode. A non-tiling axis is offset by the resolved background-position.
-    /// Mirrors FOP's <c>AbstractPathOrientedRenderer.drawBackground</c>. An undecodable image is skipped
-    /// (the background colour, if any, already painted underneath).
+    /// Paints tiled background images: each image, at its intrinsic size, is tiled across the padding
+    /// rectangle (clipped to it) according to the repeat mode. A non-tiling axis is offset by the resolved
+    /// background-position. Mirrors FOP's <c>AbstractPathOrientedRenderer.drawBackground</c>. An undecodable
+    /// image is skipped (the background colour, if any, already painted underneath).
     /// </summary>
-    private static void DrawBackgroundImage(XGraphics gfx, BackgroundImageArea background)
+    private static void DrawBackgroundImages(PageSurface surface, IReadOnlyList<BackgroundImageArea> backgrounds,
+        DocumentImages images)
     {
-        if (background.WidthMpt <= 0 || background.HeightMpt <= 0)
+        foreach (BackgroundImageArea background in backgrounds)
         {
-            return;
-        }
-
-        XImage? loaded = TryLoadImageSource(background.SourcePath, background.SourceBytes);
-        if (loaded is null)
-        {
-            return;
-        }
-
-        using (loaded)
-        {
-            double dpiX = loaded.HorizontalResolution > 0 ? loaded.HorizontalResolution : DefaultDpi;
-            double dpiY = loaded.VerticalResolution > 0 ? loaded.VerticalResolution : DefaultDpi;
-            double tileWMpt = loaded.PixelWidth * 72.0 / dpiX * MptPerPoint;
-            double tileHMpt = loaded.PixelHeight * 72.0 / dpiY * MptPerPoint;
-            if (tileWMpt <= 0 || tileHMpt <= 0)
+            if (background.WidthMpt <= 0 || background.HeightMpt <= 0
+                || images.Load(background.SourcePath, background.SourceBytes) is not { Size: { } tile } loaded)
             {
-                return;
+                continue;
             }
 
             BackgroundTiling tiling = BackgroundTiling.Compute(
-                background.WidthMpt, background.HeightMpt, tileWMpt, tileHMpt, background.Repeat,
+                background.WidthMpt, background.HeightMpt, tile.WidthMpt, tile.HeightMpt, background.Repeat,
                 background.PositionHorizontal, background.PositionVertical);
+            double startX = background.XMpt + tiling.OffsetXMpt;
+            double startY = background.YMpt + tiling.OffsetYMpt;
 
-            double clipX = background.XMpt / MptPerPoint;
-            double clipY = background.YMpt / MptPerPoint;
-            double clipW = background.WidthMpt / MptPerPoint;
-            double clipH = background.HeightMpt / MptPerPoint;
-            double tileW = tileWMpt / MptPerPoint;
-            double tileH = tileHMpt / MptPerPoint;
-            double startX = clipX + tiling.OffsetXMpt / MptPerPoint;
-            double startY = clipY + tiling.OffsetYMpt / MptPerPoint;
-
-            XGraphicsState state = gfx.Save();
-            try
+            surface.Save();
+            surface.ClipRectangle(background.XMpt, background.YMpt, background.WidthMpt, background.HeightMpt);
+            for (int ix = 0; ix < tiling.HorizontalCount; ix++)
             {
-                gfx.IntersectClip(new XRect(clipX, clipY, clipW, clipH));
-                for (int ix = 0; ix < tiling.HorizontalCount; ix++)
+                for (int iy = 0; iy < tiling.VerticalCount; iy++)
                 {
-                    for (int iy = 0; iy < tiling.VerticalCount; iy++)
-                    {
-                        gfx.DrawImage(loaded, startX + ix * tileW, startY + iy * tileH, tileW, tileH);
-                    }
+                    surface.DrawImage(loaded.Image, startX + (ix * tile.WidthMpt), startY + (iy * tile.HeightMpt),
+                        tile.WidthMpt, tile.HeightMpt);
                 }
             }
-            finally
-            {
-                gfx.Restore(state);
-            }
-        }
-    }
 
-    private static XImage? TryLoadImageSource(string? path, byte[]? bytes)
-    {
-        try
-        {
-            return PdfSharpImages.Load(path, bytes);
-        }
-        catch (Exception)
-        {
-            // Best-effort: an undecodable background image is silently skipped.
-            return null;
+            surface.Restore();
         }
     }
 
     /// <summary>
-    /// Adds one PdfSharp link annotation for <paramref name="link"/> on <paramref name="page"/>. Our
-    /// link rectangle is top-left origin in millipoints; PdfSharp's <see cref="PdfRectangle"/> is PDF
-    /// user space (points, bottom-left origin), so the lower-left corner is
-    /// (x, pageHeight - (yTop + h)) and the upper-right is (x + w, pageHeight - yTop). An internal link
-    /// targets a 0-based page index via <c>AddDocumentLink</c>; an external link uses <c>AddWebLink</c>.
+    /// Adds one link annotation for <paramref name="link"/> on <paramref name="page"/>. Our link rectangle
+    /// is top-left origin in millipoints; an annotation's is PDF user space (points, bottom-left origin). An
+    /// internal link targets a 0-based page index and keeps the reader's zoom; an external link opens its URI.
     /// </summary>
-    private static void AddLink(PdfPage page, LinkArea link, double pageHeightPt)
+    private static void AddLink(PdfDocument document, PdfPage page, LinkArea link, double pageHeightPt,
+        IReadOnlyList<PdfPage> pages)
     {
         double x = link.XMpt / MptPerPoint;
         double w = link.WidthMpt / MptPerPoint;
@@ -759,21 +466,26 @@ public sealed class PdfRenderer
             return;
         }
 
-        double lowerLeftY = pageHeightPt - (yTop + h);
-        double upperRightY = pageHeightPt - yTop;
-        var rect = new PdfRectangle(new XPoint(x, lowerLeftY), new XPoint(x + w, upperRightY));
-
-        if (link.TargetPageIndex is int targetPage)
+        var rect = new PdfRectangle(x, pageHeightPt - (yTop + h), x + w, pageHeightPt - yTop);
+        if (link.TargetPageIndex is int target)
         {
-            // Internal link: jump to the target page (no explicit destination point -> page-level link).
-            page.AddDocumentLink(rect, targetPage, point: null);
+            PdfPage targetPage = pages[Math.Clamp(target, 0, pages.Count - 1)];
+            PdfLinkAnnotation annotation = page.AddLinkAnnotation(rect, targetPage);
+            annotation.Dictionary.Remove(Appearance);
+            annotation.Dictionary[new CosName("Dest")] =
+                document.CreateDestination(targetPage, PdfDestinationView.Xyz).Value;
         }
         else if (!string.IsNullOrEmpty(link.Uri))
         {
-            page.AddWebLink(rect, link.Uri);
+            // AddLinkAnnotation takes absolute URIs and rewrites them in their normal form. A document may
+            // hold a relative one, and what it says is written as it stands.
+            PdfLinkAnnotation annotation = page.AddLinkAnnotation(rect, PlaceholderUri);
+            annotation.Dictionary.Remove(Appearance);
+            annotation.Dictionary[new CosName("A")] = new CosDictionary
+            {
+                [new CosName("S")] = new CosName("URI"),
+                [new CosName("URI")] = new CosString(Encoding.UTF8.GetBytes(link.Uri)),
+            };
         }
     }
-
-    private static XColor ToXColor(FopColor color)
-        => XColor.FromArgb(color.Alpha, color.Red, color.Green, color.Blue);
 }

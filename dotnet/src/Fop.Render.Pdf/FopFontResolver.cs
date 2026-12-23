@@ -13,35 +13,28 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-using PdfSharp.Fonts;
+using System.Runtime.CompilerServices;
 
 namespace Fop.Render.Pdf;
 
 /// <summary>
-/// The PdfSharp <see cref="IFontResolver"/> used by the FOP-for-.NET PDF renderer. It consults a
-/// <see cref="FontRegistry"/> of caller-supplied fonts first; if no custom font matches the requested
-/// family, it delegates to the embedded-Liberation mapping (Arial/Helvetica/sans -&gt; LiberationSans,
-/// Times/serif -&gt; LiberationSerif, Courier/monospace -&gt; LiberationMono, with bold/italic). This
-/// preserves the default behaviour exactly when nothing is registered.
+/// Resolves a font family and style to a face and its font program, for the PDF renderers and the
+/// measurer. It consults a <see cref="FontRegistry"/> of caller-supplied fonts first; if no custom font
+/// matches the requested family, it delegates to the embedded-Liberation mapping (Arial/Helvetica/sans
+/// -&gt; LiberationSans, Times/serif -&gt; LiberationSerif, Courier/monospace -&gt; LiberationMono, with
+/// bold/italic).
 /// <para>
-/// <strong>PdfSharp global-resolver caveat.</strong> <see cref="GlobalFontSettings.FontResolver"/> is
-/// a single process-global slot, and PdfSharp caches resolved faces process-wide. So:
+/// There is one shared resolver and one shared <see cref="Registry"/> for the whole process (exposed as
+/// <see cref="Shared"/>), so every <see cref="FopProcessor"/> sees the same registered fonts. A font
+/// registered later, also under a family already used, applies from the next conversion.
 /// </para>
-/// <list type="bullet">
-///   <item>There is one shared resolver and one shared <see cref="Registry"/> for the whole process
-///   (exposed as <see cref="Shared"/>); every <see cref="FopProcessor"/> sees the same registry.</item>
-///   <item>Register a font <em>before</em> the first <c>XFont</c> for that family is created. Once
-///   PdfSharp has cached a face for a family, re-registering under the same family will not be
-///   picked up until the cache is cleared (process restart, or PdfSharp's cache reset).</item>
-/// </list>
 /// </summary>
-public sealed class FopFontResolver : IFontResolver
+public sealed class FopFontResolver
 {
-    private static readonly FopFontResolver SharedInstance = new(new FontRegistry());
-    private static readonly Lock InstallLock = new();
-    private static bool installed;
-
     private readonly LiberationFontResolver liberation = LiberationFontResolver.Instance;
+
+    // One parsed face per font program; a face goes when its program does.
+    private readonly ConditionalWeakTable<byte[], FontFace> faces = [];
 
     /// <summary>Creates a resolver backed by the given registry (the shared one is usually preferred).</summary>
     public FopFontResolver(FontRegistry registry)
@@ -49,51 +42,22 @@ public sealed class FopFontResolver : IFontResolver
         Registry = registry ?? throw new ArgumentNullException(nameof(registry));
     }
 
-    /// <summary>The process-wide shared resolver installed as the PdfSharp global font resolver.</summary>
-    public static FopFontResolver Shared => SharedInstance;
+    /// <summary>The process-wide shared resolver.</summary>
+    public static FopFontResolver Shared { get; } = new(new FontRegistry());
 
     /// <summary>The registry of caller-supplied fonts consulted before the Liberation fallback.</summary>
     public FontRegistry Registry { get; }
 
-    /// <summary>Installs the shared resolver as the global PdfSharp font resolver (idempotent).</summary>
-    public static void EnsureInstalled()
-    {
-        if (installed)
-        {
-            return;
-        }
+    /// <summary>The name of the face for a family and style: a registered one, else a Liberation one.</summary>
+    public string ResolveFaceName(string familyName, bool isBold, bool isItalic)
+        => Registry.Resolve(familyName, isBold, isItalic)
+           ?? LiberationFontResolver.MapToLiberationFace(familyName, isBold, isItalic);
 
-        lock (InstallLock)
-        {
-            if (!installed)
-            {
-                GlobalFontSettings.FontResolver = SharedInstance;
-                installed = true;
-            }
-        }
-    }
+    /// <summary>The font program of a face <see cref="ResolveFaceName"/> returned.</summary>
+    /// <exception cref="InvalidOperationException">There is no such face.</exception>
+    public byte[] GetFont(string faceName) => Registry.GetFaceBytes(faceName) ?? liberation.GetFont(faceName);
 
-    /// <inheritdoc/>
-    public FontResolverInfo? ResolveTypeface(string familyName, bool isBold, bool isItalic)
-    {
-        string? face = Registry.Resolve(familyName, isBold, isItalic);
-        if (face is not null)
-        {
-            return new FontResolverInfo(face);
-        }
-
-        return liberation.ResolveTypeface(familyName, isBold, isItalic);
-    }
-
-    /// <inheritdoc/>
-    public byte[]? GetFont(string faceName)
-    {
-        byte[]? registered = Registry.GetFaceBytes(faceName);
-        if (registered is not null)
-        {
-            return registered;
-        }
-
-        return liberation.GetFont(faceName);
-    }
+    /// <summary>The metrics of a face.</summary>
+    internal FontFace GetFace(string faceName)
+        => faces.GetValue(GetFont(faceName), data => FontFace.Read(data, faceName));
 }

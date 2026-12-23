@@ -23,30 +23,27 @@ namespace Fop.Render.Pdf;
 /// <summary>
 /// High-level facade for the FO-to-PDF pipeline: parse an XSL-FO document, lay it out, and render
 /// the result to PDF. This is the modern equivalent of the <c>org.apache.fop.apps.Fop</c> entry
-/// point, wired to the PdfSharp renderer.
+/// point; the PDF is written with X-Ray.Pdf.
 /// <para>
 /// Custom fonts can be registered via <see cref="Fonts"/> (or the <c>RegisterFont*</c> passthroughs)
-/// so documents can use families beyond the bundled Liberation faces. Constructing a processor
-/// installs the FOP font resolver as PdfSharp's global resolver. Because PdfSharp's resolver and
-/// face cache are process-global, the registry is shared across all processors; register fonts
-/// before converting (see the caveat on <see cref="FopFontResolver"/>).
+/// so documents can use families beyond the bundled Liberation faces. The registry is shared by all
+/// processors of the process (see <see cref="FopFontResolver"/>); register fonts before converting.
 /// </para>
 /// </summary>
 public sealed class FopProcessor
 {
-    private readonly PdfSharpFontMeasurer measurer;
+    private readonly FontMeasurer measurer;
     private readonly LayoutEngine layoutEngine;
     private readonly PdfRenderer renderer;
     private readonly NativePdfRenderer nativeRenderer;
 
-    /// <summary>Creates a processor with the default PdfSharp font handling.</summary>
+    /// <summary>Creates a processor with the default font handling.</summary>
     public FopProcessor()
     {
-        // Installs the FOP global resolver (idempotent) and binds to its shared registry.
-        measurer = new PdfSharpFontMeasurer();
-        layoutEngine = new LayoutEngine(measurer, new PdfSharpImageResolver());
+        measurer = new FontMeasurer();
+        layoutEngine = new LayoutEngine(measurer, new ImageSizeResolver());
         renderer = new PdfRenderer(measurer);
-        // The native renderer embeds the same faces the PdfSharp path resolves (Liberation/custom),
+        // The native renderer embeds the same faces the default path resolves (Liberation/custom),
         // via the shared resolver, so its output is self-contained rather than standard-14-only.
         nativeRenderer = new NativePdfRenderer(measurer, new ResolverFontProvider(FopFontResolver.Shared));
     }
@@ -75,7 +72,7 @@ public sealed class FopProcessor
     }
 
     /// <summary>
-    /// The font registry used by both the measurer and the PdfSharp resolver. Register TTF/OTF fonts
+    /// The font registry used for both measuring and embedding. Register TTF/OTF fonts
     /// here (before conversion) to make custom families available to documents; unregistered families
     /// fall back to the embedded Liberation faces.
     /// </summary>
@@ -132,10 +129,9 @@ public sealed class FopProcessor
     }
 
     /// <summary>
-    /// Converts an FO document stream to PDF using the <see cref="NativePdfRenderer"/> (the
-    /// PdfSharp-free output path built on the <c>Fop.Pdf</c> object model). Text uses the standard-14
-    /// fonts; raster images are drawn as placeholders. Layout (and thus text measurement) is shared
-    /// with the PdfSharp path, so positioning is identical.
+    /// Converts an FO document stream to PDF using the <see cref="NativePdfRenderer"/> (an
+    /// output path of its own, built on the <c>Fop.Pdf</c> object model). Layout (and thus text
+    /// measurement) is shared with the default path, so positioning is identical.
     /// </summary>
     public void ConvertNative(Stream foInput, Stream pdfOutput)
     {

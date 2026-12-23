@@ -22,14 +22,14 @@ using Fop.Fo;
 using Fop.Layout;
 using Fop.Render.Pdf;
 using Fop.Render.Pdf.Native;
-using PdfSharp.Pdf.IO;
+using XRay.Pdf;
 using Xunit;
 
 namespace Fop.Rendering.Tests;
 
 /// <summary>
 /// Tests that a <see cref="BackgroundImageArea"/> is painted as a clipped, tiled image XObject by both
-/// the native and PdfSharp PDF renderers, mirroring FOP's <c>drawBackground</c>.
+/// the native and the default PDF renderer, mirroring FOP's <c>drawBackground</c>.
 /// </summary>
 public class BackgroundImageRenderingTests
 {
@@ -40,14 +40,14 @@ public class BackgroundImageRenderingTests
     private static byte[] RenderNative(AreaTree tree)
     {
         using var output = new MemoryStream();
-        new NativePdfRenderer(new PdfSharpFontMeasurer()).Render(tree, output);
+        new NativePdfRenderer(new FontMeasurer()).Render(tree, output);
         return output.ToArray();
     }
 
-    private static byte[] RenderPdfSharp(AreaTree tree)
+    private static byte[] RenderDefault(AreaTree tree)
     {
         using var output = new MemoryStream();
-        new PdfRenderer(new PdfSharpFontMeasurer()).Render(tree, output);
+        new PdfRenderer(new FontMeasurer()).Render(tree, output);
         return output.ToArray();
     }
 
@@ -154,7 +154,7 @@ public class BackgroundImageRenderingTests
     }
 
     [Fact]
-    public void Native_OutputReopensInPdfSharp()
+    public void Native_OutputReopens()
     {
         AreaTree tree = TreeWith(new BackgroundImageArea(
             0, 0, 20_000, 10_000, SourcePath: null,
@@ -162,9 +162,8 @@ public class BackgroundImageRenderingTests
             BackgroundPosition.Zero, BackgroundPosition.Zero));
 
         byte[] pdf = RenderNative(tree);
-        using var input = new MemoryStream(pdf);
-        using var doc = PdfReader.Open(input, PdfDocumentOpenMode.Import);
-        Assert.Equal(1, doc.PageCount);
+        using PdfDocument doc = new PdfEngine().Open(pdf);
+        Assert.Single(doc.Pages);
     }
 
     [Fact]
@@ -179,18 +178,20 @@ public class BackgroundImageRenderingTests
     }
 
     [Fact]
-    public void PdfSharp_RendersBackgroundImageAndReopens()
+    public void Default_PaintsTheBackgroundImage()
     {
         AreaTree tree = TreeWith(new BackgroundImageArea(
             0, 0, 20_000, 10_000, SourcePath: null,
             Convert.FromBase64String(Rgb2x2), BackgroundRepeat.NoRepeat,
             BackgroundPosition.Zero, BackgroundPosition.Zero));
 
-        byte[] pdf = RenderPdfSharp(tree);
-        using var input = new MemoryStream(pdf);
-        using var doc = PdfReader.Open(input, PdfDocumentOpenMode.Import);
-        Assert.Equal(1, doc.PageCount);
-        Assert.Contains("/Image", Latin1(pdf));
+        byte[] pdf = RenderDefault(tree);
+        using PdfDocument doc = new PdfEngine().Open(pdf);
+        Assert.Single(doc.Pages);
+
+        // One tile: 2 px at the default 96 dpi, in the corner of the 100pt high page.
+        PdfRectangle tile = Assert.Single(doc.Pages[0].ExtractImages()).Bounds;
+        Assert.Equal((0, 1.5, 1.5), (tile.Left, tile.Width, tile.Height));
     }
 
     [Fact]
@@ -220,7 +221,7 @@ public class BackgroundImageRenderingTests
                 </fo:root>
                 """;
 
-            AreaTree tree = new LayoutEngine(new PdfSharpFontMeasurer(), new PdfSharpImageResolver())
+            AreaTree tree = new LayoutEngine(new FontMeasurer(), new ImageSizeResolver())
                 .LayOut(FoTreeBuilder.ParseString(fo));
             BackgroundImageArea bg = Assert.Single(Assert.Single(tree.Pages).BackgroundImages);
             Assert.Equal(imagePath, bg.SourcePath);
